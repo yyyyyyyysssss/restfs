@@ -1,0 +1,120 @@
+package io.restfs.storage;
+
+import io.restfs.api.ApiException;
+import io.restfs.config.S3Config;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+
+import java.net.*;
+import java.nio.file.*;
+import java.util.*;
+
+@Component
+final class StorageFactory {
+    private final Path base;
+    private final List<String> allowedHosts;
+
+    StorageFactory(@Value("${file.root}") String root, @Value("${restfs.storage.allowed-hosts:}") String hosts) {
+        base = Path.of(root).toAbsolutePath().normalize();
+        allowedHosts = Arrays.stream(hosts.split(",")).map(String::trim).filter(s -> !s.isEmpty()).toList();
+    }
+
+    record Settings(List<String> buckets, String endpoint, String region, Boolean pathStyle,
+                    Boolean useProxy, String accessKey, String secretKey, String sessionToken,
+                    String host, Integer port, String username, String password, String fingerprint, String root) {
+        @Override public String toString() { return "Storage settings [redacted]"; }
+
+        Settings masked() {
+            return new Settings(buckets, endpoint, region, pathStyle, useProxy, null, null, null,
+                    host, port, username, null, fingerprint, root);
+        }
+
+        Settings merge(Settings previous) {
+            if (previous == null) return this;
+            if (!Objects.equals(endpoint, previous.endpoint) || !Objects.equals(host, previous.host)
+                    || !Objects.equals(port, previous.port) || !Objects.equals(root, previous.root)
+                    || !Objects.equals(fingerprint, previous.fingerprint) || !Objects.equals(username, previous.username)
+                    || !Objects.equals(buckets, previous.buckets) || !Objects.equals(region, previous.region)
+                    || !Objects.equals(pathStyle, previous.pathStyle))
+                throw ApiException.conflict("Storage location is immutable. Create a new instance");
+            return new Settings(buckets, endpoint, region, pathStyle, useProxy,
+                    blank(accessKey) ? previous.accessKey : accessKey, blank(secretKey) ? previous.secretKey : secretKey,
+                    blank(sessionToken) ? previous.sessionToken : sessionToken, host, port, username,
+                    blank(password) ? previous.password : password, fingerprint, root);
+        }
+    }
+
+    static boolean blank(String s) { return s == null || s.isBlank(); }
+
+    private void checkHost(String host) {
+        if (blank(host) || !host.matches("[a-zA-Z0-9.:_-]+")) throw ApiException.invalid("Invalid host");
+        boolean listed = allowedHosts.stream().anyMatch(host::equalsIgnoreCase);
+        if (!allowedHosts.isEmpty() && !listed) throw ApiException.invalid("Host is outside the storage allowlist");
+        try {
+            for (var ip : InetAddress.getAllByName(host)) {
+                if (ip.isAnyLocalAddress() || ip.isMulticastAddress() || ip.isLinkLocalAddress()
+                        || (!listed && ip.isLoopbackAddress()) || ip.getHostAddress().equals("100.100.100.200"))
+                    throw ApiException.invalid("Storage host is restricted");
+            }
+        } catch (UnknownHostException e) {
+            throw ApiException.invalid("Cannot resolve storage host");
+        }
+    }
+
+    StorageProvider create(String id, StorageType type, Settings s) {
+        try {
+            if (s == null || s.buckets == null || s.buckets.isEmpty() || s.buckets.size() > 32)
+                throw ApiException.invalid("Specify 1 to 32 buckets");
+            s.buckets.forEach(ObjectKey::validateBucket);
+            if (type == StorageType.S3 || type == StorageType.WEBDAV) {
+                if (blank(s.endpoint)) throw ApiException.invalid("Endpoint required");
+                URI uri = URI.create(s.endpoint);
+                if (!Set.of("https", "http").contains(Objects.toString(uri.getScheme(), ""))
+                        || uri.getRawUserInfo() != null || uri.getQuery() != null || uri.getFragment() != null)
+                    throw ApiException.invalid("Use an HTTP(S) endpoint without credentials or query parameters");
+                checkHost(uri.getHost());
+            }
+            return switch (type) {
+                case LOCAL -> {
+                    Path dir = id.equals("LOCAL") ? base : base.resolve(".instances").resolve(id);
+                    if (Files.isSymbolicLink(dir) || Files.isSymbolicLink(base.resolve(".instances")))
+                        throw ApiException.invalid("Invalid local storage path");
+                    yield new LocalStorageProvider(dir.toString());
+                }
+                case S3 -> {
+                    if (blank(s.accessKey) || blank(s.secretKey)) throw ApiException.invalid("S3 credentials required");
+                    var config = new S3Config();
+                    config.setEndpoint(s.endpoint);
+                    config.setRegion(blank(s.region) ? "us-east-1" : s.region);
+                    config.setAccessKey(s.accessKey);
+                    config.setSecretKey(s.secretKey);
+                    config.setSessionToken(Objects.toString(s.sessionToken, ""));
+                    config.setPathStyle(Boolean.TRUE.equals(s.pathStyle));
+                    config.setUseProxy(Boolean.TRUE.equals(s.useProxy));
+                    yield new S3StorageProvider(config.s3Client());
+                }
+                case SFTP -> {
+                    checkHost(s.host);
+                    if (blank(s.username) || blank(s.password) || blank(s.root) || blank(s.fingerprint))
+                        throw ApiException.invalid("SFTP credentials, fingerprint and root required");
+                    yield new SftpStorageProvider(s.host, s.port == null ? 22 : s.port, s.username, s.password,
+                            s.fingerprint, s.root, 16, 8, 0);
+                }
+                case WEBDAV -> {
+                    if (s.buckets.size() != 1) throw ApiException.invalid("WebDAV requires one logical bucket");
+                    if (blank(s.username) || blank(s.password)) throw ApiException.invalid("WebDAV credentials required");
+                    yield new WebDavStorageProvider(s.endpoint, s.username, s.password, base.resolve(".dav").resolve(id));
+                }
+            };
+        } catch (IllegalArgumentException e) {
+            throw ApiException.invalid("Invalid storage configuration");
+        }
+    }
+
+    void probe(StorageProvider provider, Settings settings) {
+        if (provider instanceof S3StorageProvider s3) settings.buckets.forEach(s3::probe);
+        else if (provider instanceof WebDavStorageProvider dav) dav.probe();
+        else if (provider instanceof SftpStorageProvider ssh) ssh.probe();
+        else if (provider instanceof LocalStorageProvider local) local.probe();
+    }
+}

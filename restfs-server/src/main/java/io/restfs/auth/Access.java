@@ -1,0 +1,149 @@
+package io.restfs.auth;
+
+import io.restfs.api.ApiException;
+import io.restfs.api.ErrorCode;
+import io.restfs.file.FileObject;
+import io.restfs.file.FileVisibility;
+import io.restfs.upload.UploadSession;
+import org.apache.commons.codec.digest.DigestUtils;
+
+import java.time.Instant;
+import java.util.Map;
+import java.util.Objects;
+
+import static io.restfs.auth.AppRegistry.Permission.*;
+
+public final class Access {
+    public enum Mode { SIMPLE, MULTIPART }
+    record Grant(String key, String subject, Mode mode, String bucket, String storage,
+                 long maxSize, String contentType, String uploadId, FileVisibility visibility, Instant expires) {}
+
+    private static final ThreadLocal<Access> CURRENT = new ThreadLocal<>();
+    private static final Access INTERNAL = new Access(null, null);
+    static final Access ADMIN = new Access(null, null);
+    static final Access GUEST = new Access(null, null);
+    private final AppRegistry.App app;
+    private final Grant grant;
+    private String downloadId;
+    private String downloadScope;
+
+    void download(String id, String scope) {
+        permit(READ);
+        permit(SIGN);
+        if (id == null || scope == null) throw invalid();
+        downloadId = id;
+        downloadScope = scope;
+    }
+
+    public String signedFile(String scope) {
+        if (downloadId == null || !("*".equals(downloadScope) || downloadScope.equals(scope)))
+            throw new ApiException(ErrorCode.INVALID_SIGNATURE, "Invalid or expired URL");
+        return downloadId;
+    }
+
+    void checkRoute(Mode mode, boolean create) {
+        if (grant != null && (grant.mode() != mode || create && grant.uploadId() != null)) throw denied();
+    }
+
+    Access(AppRegistry.App app, Grant grant) {
+        this.app = app;
+        this.grant = grant;
+    }
+
+    static void bind(Access access) { CURRENT.set(access); }
+    static void clear() { CURRENT.remove(); }
+
+    // Scheduler and merge workers have no servlet request. Never inherit the triggering caller.
+    public static Access current() {
+        var access = CURRENT.get();
+        return access == null ? INTERNAL : access;
+    }
+
+    static ApiException invalid() { return new ApiException(ErrorCode.UNAUTHENTICATED, "Invalid or expired credential"); }
+    static ApiException denied() { return new ApiException(ErrorCode.FORBIDDEN, "Access denied"); }
+
+    void permit(AppRegistry.Permission permission) {
+        if (app == null || !app.permissions().contains(permission)) throw denied();
+    }
+
+    public String appId() { return app == null ? "legacy" : app.id(); }
+    public String subject() { return grant == null ? null : grant.subject(); }
+    public Instant grantExpiry() { return grant == null ? null : grant.expires(); }
+
+    public String requestKey(String key) {
+        if (grant != null) return grant.key();
+        if (key == null) return null;
+        return DigestUtils.sha256Hex(appId().equals("legacy") ? key : "app " + appId() + ":" + key);
+    }
+
+    public String defaultStorage(String fallback) {
+        if (grant != null) return grant.storage();
+        return app == null ? fallback : app.locations().getFirst().storageId();
+    }
+
+    public String defaultBucket(String storage, String fallback) {
+        if (grant != null) return grant.bucket();
+        if (app == null) return fallback;
+        return app.locations().stream().filter(l -> l.storageId().equals(storage))
+                .map(AppRegistry.Location::bucket).findFirst().orElseThrow(Access::denied);
+    }
+
+    public FileVisibility defaultVisibility() {
+        if (grant != null) return grant.visibility();
+        return app == null ? FileVisibility.PRIVATE : app.visibility();
+    }
+
+    public boolean canSeeStorage(String id) {
+        if (this == ADMIN || this == INTERNAL) return true;
+        return app != null && app.locations().stream().anyMatch(l -> l.storageId().equals(id)) && (grant == null || grant.storage().equals(id));
+    }
+
+    public void backend(String storage, String bucket) {
+        if (this == INTERNAL || this == ADMIN) return;
+        if (app == null || !app.allows(storage, bucket)) throw denied();
+    }
+
+    public void file(FileObject file) {
+        if (this == INTERNAL || this == ADMIN) return;
+        if (this == GUEST) {
+            if (file.getVisibility() != FileVisibility.PUBLIC) throw invalid();
+            return;
+        }
+        if (!app.id().equals(file.getAppId())) throw ApiException.missing("File");
+        backend(file.getStorageId(), file.getBucketName());
+    }
+
+    public void upload(Mode mode, String storage, String bucket, long size, String type, FileVisibility visibility) {
+        if (this == INTERNAL || this == ADMIN) return;
+        backend(storage, bucket);
+        if (size > app.maxSize()) throw denied();
+        if (visibility == FileVisibility.PUBLIC) {
+            if (grant != null && grant.visibility() != FileVisibility.PUBLIC) throw denied();
+            permit(PUBLIC);
+        }
+        if (grant != null && (grant.mode() != mode || grant.visibility() != visibility || !grant.bucket().equals(bucket) || !grant.storage().equals(storage)
+                || size > grant.maxSize() || (grant.contentType() != null && !grant.contentType().equals(type)))) throw denied();
+    }
+
+    public void session(UploadSession task) {
+        session(task.getUploadId(), task.getAppId(), task.getSubject(), task.getRequestKey(), task.getStorageId(),
+                task.getBucketName(), task.getTotalSize(), task.getContentType(), task.getVisibility());
+    }
+
+    public void session(String id, String owner, String subject, String key, String storage,
+                        String bucket, long size, String type, FileVisibility visibility) {
+        if (this == INTERNAL || this == ADMIN) return;
+        if (!appId().equals(owner) || grant != null && (!grant.key().equals(key)
+                || !Objects.equals(grant.subject(), subject)
+                || grant.uploadId() != null && !grant.uploadId().equals(id))) throw ApiException.missing("Upload");
+        upload(Mode.MULTIPART, storage, bucket, size, type, visibility);
+    }
+
+    public String downloadToken(String id, String scope, Instant now, int seconds) {
+        permit(READ);
+        permit(SIGN);
+        if (grant != null) throw denied();
+        return AppTokens.sign(app.id(), app.secret(), AppTokens.Type.DOWNLOAD, now, seconds,
+                Map.of("sub", id, "scope", scope));
+    }
+}

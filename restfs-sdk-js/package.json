@@ -1,0 +1,22 @@
+{
+  "name": "@restfs/sdk",
+  "version": "0.1.0",
+  "description": "RestFS v1 client for browsers and Node.js",
+  "type": "module",
+  "license": "Apache-2.0",
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
+    "./node": { "types": "./dist/node.d.ts", "import": "./dist/node.js" }
+  },
+  "types": "./dist/index.d.ts",
+  "files": ["dist"],
+  "publishConfig": { "access": "public", "registry": "https://registry.npmjs.org/" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && esbuild src/hash-worker.ts --bundle --format=esm --outfile=dist/hash-worker.js",
+    "test": "npm run build && node --test tests/unit.test.mjs",
+    "prepack": "npm run build"
+  },
+  "dependencies": { "@noble/hashes": "1.8.0" },
+  "devDependencies": { "typescript": "5.9.3", "@types/node": "22.15.30", "esbuild": "0.25.12", "playwright-core": "1.56.1" },
+  "engines": { "node": ">=20" }
+}

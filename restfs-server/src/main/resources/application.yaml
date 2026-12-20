@@ -1,0 +1,102 @@
+server:
+  address: ${RESTFS_BIND:127.0.0.1}
+  port: 9097
+  shutdown: graceful
+
+spring:
+  application:
+    name: restfs
+  profiles:
+    default: prod
+  lifecycle:
+    timeout-per-shutdown-phase: 60s
+  datasource:
+    url: jdbc:mysql://${DB_HOST:127.0.0.1:3306}/${DB_NAME:restfs}?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai
+    username: ${DB_USERNAME:restfs}
+    password: ${DB_PASSWORD:}
+    hikari:
+      auto-commit: true
+      connection-timeout: 30000
+      idle-timeout: 0
+      keepalive-time: 300000
+      max-lifetime: 1800000
+      minimum-idle: ${DB_POOL_MIN:2}
+      maximum-pool-size: ${DB_POOL_MAX:10}
+  sql:
+    init:
+      mode: always
+      continue-on-error: false
+      schema-locations: classpath:sql/schema.sql
+  servlet:
+    multipart:
+      max-file-size: ${RESTFS_SIMPLE_LIMIT:20MB}
+      max-request-size: ${RESTFS_REQUEST_LIMIT:21MB}
+  threads:
+    virtual:
+      enabled: true
+
+file:
+  root: ${RESTFS_ROOT:./data/objects}
+  bucket: ${RESTFS_BUCKET:restfs}
+  buckets: ${RESTFS_BUCKETS:}
+  access-url: ${RESTFS_PUBLIC_URL:http://localhost:${server.port}}
+
+management:
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        liveness:
+          include: livenessState
+        readiness:
+          include: readinessState,db
+  endpoints:
+    web:
+      exposure:
+        include: "${RESTFS_ACTUATOR_EXPOSURE:health}"
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+        restfs.storage: true
+        restfs.upload.part: true
+        restfs.upload.merge: true
+        restfs.thumbnail.generate: true
+
+restfs:
+  storage:
+    master-key: ${RESTFS_STORAGE_MASTER_KEY:${restfs.auth.master-key}}
+    allowed-hosts: ${RESTFS_STORAGE_ALLOWED_HOSTS:}
+  metrics-token: ${RESTFS_METRICS_TOKEN:}
+  console:
+    secure-cookie: ${RESTFS_CONSOLE_SECURE_COOKIE:true}
+  cors:
+    enabled: ${RESTFS_CORS_ENABLED:false}
+    allowed-origins: ${RESTFS_CORS_ORIGINS:}
+  auth:
+    admin-token: ${RESTFS_ADMIN_TOKEN:}
+    master-key: ${RESTFS_MASTER_KEY:}
+  upload:
+    expiration: 24h
+    lease: 15m
+    merge-workers: ${RESTFS_MERGE_WORKERS:4}
+    max-merge-attempts: 5
+    max-size: ${RESTFS_MAX_SIZE:10737418240}
+    max-part-size: ${RESTFS_MAX_PART_SIZE:20971520}
+  checksum:
+    interval: 10s
+    batch-size: 10
+  recovery:
+    enabled: ${restfs.cleanup.enabled:true}
+    interval: 30s
+    batch-size: 50
+  retention:
+    enabled: ${restfs.cleanup.enabled:true}
+    interval: 1h
+    batch-size: 500
+  cleanup:
+    enabled: true
+    interval: 5m
+    batch-size: 100
+    retention: 7d

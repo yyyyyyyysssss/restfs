@@ -1,0 +1,7 @@
+spring:
+  config:
+    import: optional:file:../.env[.properties],optional:file:./.env[.properties]
+
+restfs:
+  console:
+    secure-cookie: ${RESTFS_CONSOLE_SECURE_COOKIE:false}

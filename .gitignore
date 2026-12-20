@@ -1,0 +1,17 @@
+target/
+data/
+.idea/
+.vscode/
+*.iml
+.env
+*.log
+
+node_modules/
+restfs-sdk-js/dist/
+*.tgz
+
+restfs-console/dist/
+
+deploy/.env.*
+!deploy/.env.example
+backups/

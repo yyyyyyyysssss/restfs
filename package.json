@@ -1,0 +1,12 @@
+{
+  "name": "restfs-workspace",
+  "private": true,
+  "license": "Apache-2.0",
+  "workspaces": ["restfs-sdk-js", "restfs-console"],
+  "scripts": {
+    "dev": "npm run build -w @restfs/sdk && npm run dev -w @restfs/console",
+    "build": "npm run build -w @restfs/sdk && npm run build -w @restfs/console",
+    "test": "npm test -w @restfs/sdk",
+    "test:console": "node restfs-console/tests/browser.mjs"
+  }
+}
