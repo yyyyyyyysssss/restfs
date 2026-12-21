@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.restfs.auth.ConsoleMapper">
+    <sql id="fileFields">
+        f.id AS cursor_id,f.file_id AS id,f.app_id,f.original_name AS filename,f.content_type,
+        f.external_path,f.storage_id,f.bucket_name AS bucket,f.file_size AS size,f.subject,f.visibility,
+        f.created_at,f.checksum,f.etag,f.status
+    </sql>
+
+    <sql id="kind">
+        CASE WHEN content_type LIKE 'image/%' THEN 'image'
+             WHEN content_type LIKE 'audio/%' THEN 'audio'
+             WHEN content_type LIKE 'video/%' THEN 'video'
+             WHEN content_type LIKE 'text/%' OR content_type LIKE 'application/pdf%'
+               OR content_type LIKE 'application/vnd.%' OR content_type LIKE 'application/msword%' THEN 'document'
+             ELSE 'other' END
+    </sql>
+
+    <select id="page" resultType="map">
+        <choose>
+            <when test="tasks">
+                SELECT f.id AS cursor_id,f.app_id,f.upload_id AS id,f.original_name AS filename,f.total_size AS size,
+                       f.uploaded_parts,f.uploaded_bytes,f.total_parts,f.status,f.created_at,f.expires_at,
+                       f.storage_id,f.bucket_name AS bucket FROM upload_session f WHERE 1=1
+                <if test="filters.status != null and !filters.status.isBlank()">AND f.status=#{filters.status}</if>
+            </when>
+            <otherwise>
+                SELECT <include refid="fileFields"/> FROM file_object f WHERE f.status='READY'
+                <if test="filters.visibility != null and !filters.visibility.isBlank()">AND f.visibility=#{filters.visibility}</if>
+            </otherwise>
+        </choose>
+        <if test="filters.appId != null and !filters.appId.isBlank()">AND f.app_id=#{filters.appId}</if>
+        <if test="filters.bucket != null and !filters.bucket.isBlank()">AND f.bucket_name=#{filters.bucket}</if>
+        <if test="filters.storageId != null and !filters.storageId.isBlank()">AND f.storage_id=#{filters.storageId}</if>
+        <if test="filters.kind in {'image','audio','video','document','other'}">
+            AND <include refid="kind"/> = #{filters.kind}
+        </if>
+        <if test="query != ''">
+            AND (<choose><when test="tasks">f.upload_id</when><otherwise>f.file_id</otherwise></choose>
+                = #{query} OR f.original_name LIKE #{prefix} ESCAPE '!')
+        </if>
+        <choose>
+            <when test="ascending">
+                <if test="cursor != null">AND f.id &gt; #{cursor}</if>
+                ORDER BY f.id ASC
+            </when>
+            <otherwise>
+                <if test="cursor != null">AND f.id &lt; #{cursor}</if>
+                ORDER BY f.id DESC
+            </otherwise>
+        </choose>
+        LIMIT 51
+    </select>
+
+    <select id="detail" resultType="map">
+        SELECT <include refid="fileFields"/> FROM file_object f WHERE f.file_id=#{id} AND f.status='READY'
+    </select>
+
+    <select id="findFile" resultType="string">
+        SELECT file_id FROM file_object WHERE app_id=#{appId} AND checksum_algorithm='SHA-256' AND checksum=#{checksum}
+          AND file_size=#{size} AND bucket_name=#{bucket} AND storage_id=#{storageId} AND status='READY' LIMIT 1
+    </select>
+
+    <select id="groups" resultType="map">
+        SELECT app_id,storage_id,bucket_name, COUNT(*) AS files, SUM(file_size) AS bytes,
+            SUM(CASE WHEN created_at>=#{since} THEN 1 ELSE 0 END) AS today
+        FROM file_object WHERE status='READY' GROUP BY app_id,storage_id,bucket_name
+    </select>
+    <select id="daily" resultType="map">
+        SELECT CAST(created_at AS DATE) AS dt, COUNT(*) AS files, SUM(file_size) AS bytes
+        FROM file_object WHERE status='READY' AND created_at>=#{since}
+        GROUP BY CAST(created_at AS DATE) ORDER BY dt
+    </select>
+    <select id="kinds" resultType="map">
+        SELECT <include refid="kind"/> AS kind, COUNT(*) AS files, SUM(file_size) AS bytes
+        FROM file_object WHERE status='READY' GROUP BY 1
+    </select>
+</mapper>

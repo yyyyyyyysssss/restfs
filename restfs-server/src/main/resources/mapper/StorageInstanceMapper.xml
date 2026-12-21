@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.restfs.storage.StorageInstanceMapper">
+    <sql id="scope">
+        WHERE storage_id=#{id}
+        <if test="buckets != null">
+            AND bucket_name IN
+            <foreach collection="buckets" item="bucket" open="(" separator="," close=")">#{bucket}</foreach>
+        </if>
+    </sql>
+    <select id="referencedBucket" resultType="string">
+        SELECT bucket_name FROM file_object <include refid="scope"/>
+        UNION ALL SELECT bucket_name FROM upload_session <include refid="scope"/>
+        UNION ALL SELECT bucket_name FROM app_storage <include refid="scope"/>
+        LIMIT 1
+    </select>
+</mapper>
