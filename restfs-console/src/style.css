@@ -1152,7 +1152,6 @@ dd {
 .media-info { display: grid; place-items: center; padding: 0; width: 32px; height: 32px; border-radius: 50%; color: var(--muted); }
 .media-info:hover, .media-info:focus-visible { background: var(--tint); color: var(--violet); }
 .object-card .media-info { position: absolute; bottom: 13px; right: 9px; }
-.detail-play { margin-bottom: 16px; }
 body:has(dialog.media-viewer[open]) { overflow: hidden; }
 .media-viewer[open] {
   padding: 0; border: none; margin: 0; width: 100%; max-width: none; height: 100dvh; max-height: none;
@@ -1245,4 +1244,154 @@ body:has(dialog.media-viewer[open]) { overflow: hidden; }
   .view-masonry .directory-card svg { max-width:25px; }
   .view-list .mtime { display:none; }
   .entry-more { right:4px; }
+}
+
+/* Side panels */
+.rest-panel {
+  --panel-pad: 24px;
+  --panel-gap: 16px;
+}
+.rest-panel .ant-drawer-content {
+  background: transparent;
+}
+.rest-panel .ant-drawer-content-wrapper {
+  background: transparent;
+  box-shadow: none; /* 如果需要阴影，改加在 .ant-drawer-section 上 */
+}
+.rest-panel .ant-drawer-mask { background: #12153347; }
+.rest-panel .ant-drawer-section {
+  background: var(--panel);
+  color: var(--ink);
+  border-radius: 22px 0 0 22px;
+  overflow: hidden;
+}
+.rest-panel .ant-drawer-header,
+.rest-panel .ant-drawer-footer {
+  padding: 17px var(--panel-pad);
+  border-color: var(--line);
+  background: var(--panel);
+}
+.rest-panel .ant-drawer-body {
+  padding: var(--panel-pad);
+  background: var(--bg);
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.panel-title, .panel-actions, .panel-flags {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.panel-title { color: var(--ink); font-size: 18px; font-weight: 650; }
+.panel-title span, .summary-icon {
+  display: grid;
+  place-items: center;
+  background: var(--tint);
+  color: var(--violet);
+  border-radius: 12px;
+  width: 36px;
+  height: 36px;
+}
+.rest-panel .ant-drawer-close { width: 32px; height: 32px; border-radius: 50%; color: var(--muted); background: var(--bg); }
+.panel-actions { justify-content: flex-end; flex-wrap: wrap; }
+.panel-actions .ant-btn { height: 39px; }
+.rest-panel .ant-drawer-footer { padding-bottom: max(17px, env(safe-area-inset-bottom)); }
+.panel-group, .file-summary {
+  margin: 0 0 var(--panel-gap);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 18px;
+  box-shadow: var(--shadow);
+}
+.panel-group:last-child { margin-bottom: 0; }
+.panel-group h3 {
+  font-size: 15px;
+  line-height: 22px;
+  margin-bottom: 14px;
+  color: var(--ink);
+}
+.file-summary {
+  display: grid;
+  align-items: center;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 14px;
+  background: linear-gradient(110deg, var(--tint), var(--panel));
+}
+.file-summary h3, .file-summary small { overflow-wrap: anywhere; }
+.file-summary h3 { margin-bottom: 4px; line-height: 1.45; }
+.summary-icon {
+  width: 62px;
+  height: 62px;
+  border-radius: 16px;
+  position: relative;
+  overflow: hidden;
+  background: var(--panel);
+  box-shadow: 0 4px 16px #3123620c;
+}
+.summary-icon img { position: absolute; width: 100%; height: 100%; object-fit: cover; }
+.file-summary .ant-btn { grid-column: 1 / -1; }
+.rest-panel .preview { background: var(--panel); grid-template-columns: minmax(0, 1fr); border: 1px solid var(--line); }
+.rest-panel .preview pre { justify-self: stretch; margin: 0; max-height: 28vh; }
+.properties { margin: 0; }
+.properties > div {
+  grid-template-columns: minmax(78px, 27%) minmax(0, 1fr) 24px;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 0;
+  font-size: 13px;
+}
+.properties > div:last-child { border: none; padding-bottom: 0; }
+.properties > div:first-child { padding-top: 0; }
+.properties dd { cursor: text; color: var(--ink); }
+.properties .ant-btn { color: var(--muted); }
+.properties .ant-btn:hover { color: var(--violet); background: var(--tint); }
+.properties.technical > div { grid-template-columns: minmax(0, 1fr) 24px; gap: 4px 8px; }
+.properties.technical dd { grid-area: 2 / 1 / 3 / -1; font: 12px/1.65 Consolas, monospace; }
+.properties + .properties { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.panel-group .ant-form-item { margin-bottom: 15px; }
+.panel-group .ant-form-item:last-child, .panel-flags .ant-form-item { margin-bottom: 0; }
+.panel-group .ant-form-item .ant-form-item-label { padding: 0 0 6px; }
+.panel-group .ant-form-item .ant-form-item-label > label { color: var(--muted); font-size: 13px; }
+.panel-group .ant-input-number { width: 100%; }
+.panel-group .ant-alert { margin-bottom: 14px; }
+.panel-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 15px; }
+.panel-pair.host-port { grid-template-columns: minmax(0, 1fr) 100px; }
+.panel-pair .ant-form-item { min-width: 0; margin: 0; }
+.panel-flags { gap: 18px; flex-wrap: wrap; }
+.panel-group .permissions { margin: 0; gap: 12px; }
+.panel-group .location-list > div { min-width: 0; overflow-wrap: anywhere; }
+.panel-group .location-list { grid-template-columns: minmax(0, 1fr); }
+.panel-group .protocols {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+.panel-group .protocols .ant-radio-button-wrapper {
+  height: auto;
+  padding: 13px 2px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.3;
+}
+.panel-group .protocols .ant-radio-button-wrapper::before { display: none; }
+.panel-group .protocols svg { display: block; margin: 0 auto 7px; }
+.panel-group .protocols .ant-radio-button-wrapper-checked {
+  border-color: var(--violet);
+  background: var(--tint);
+  color: var(--violet);
+  font-weight: 600;
+}
+@media (max-width: 520px) {
+  .rest-panel { --panel-pad: 14px; --panel-gap: 12px; }
+  .rest-panel .ant-drawer-section { border-radius: 0; }
+  .panel-group, .file-summary { padding: 14px; border-radius: 15px; }
+  .panel-actions { gap: 6px; }
+  .panel-actions .ant-btn { padding-inline: 10px; }
+  .panel-group .protocols { gap: 5px; }
+  .panel-group .protocols .ant-radio-button-wrapper { font-size: 12px; }
+  .panel-pair:not(.host-port) { grid-template-columns: minmax(0, 1fr); }
 }

@@ -1,7 +1,7 @@
 package io.restfs.storage;
 
 import io.restfs.api.ApiException;
-
+import io.restfs.support.SecureRandomUtils;
 
 import java.io.*;
 import java.security.DigestOutputStream;
@@ -31,7 +31,15 @@ public class LocalStorageProvider implements StorageProvider {
         }
     }
 
-    Path stagingDirectory(ObjectKey key) { return staging(key); }
+    InputStream openPart(ObjectKey key, Part part) throws IOException {
+        String receipt = part.etag();
+        if (!Integer.toString(part.number()).equals(receipt) && !receipt.matches("[a-f0-9]{32}"))
+            throw new IOException("Invalid part receipt");
+        Path file = staging(key).resolve(receipt);
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) != part.size())
+            throw new EOFException("Incomplete part");
+        return Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS);
+    }
 
     private Path external(String bucket, String path) {
         Path dir = root.resolve(bucket);
@@ -164,6 +172,15 @@ public class LocalStorageProvider implements StorageProvider {
 
     @Override
     public String writePart(ObjectKey key, String uploadId, int number, Supplier<InputStream> source, long size) {
+        return storePart(key, Integer.toString(number), source, size);
+    }
+
+    String writeStagedPart(ObjectKey key, Supplier<InputStream> source, long size) {
+        // A stale writer on another node must not overwrite the committed attempt.
+        return storePart(key, SecureRandomUtils.newObjectKey(), source, size);
+    }
+
+    private String storePart(ObjectKey key, String receipt, Supplier<InputStream> source, long size) {
         Path dir = staging(key);
         try {
             Path tmp = Files.createTempFile(dir, "part-", ".tmp");
@@ -171,9 +188,9 @@ public class LocalStorageProvider implements StorageProvider {
                 if (Files.copy(data, tmp, StandardCopyOption.REPLACE_EXISTING) != size) {
                     throw new EOFException("Incomplete part");
                 }
-                Files.move(tmp, dir.resolve(Integer.toString(number)),
+                Files.move(tmp, dir.resolve(receipt),
                         StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-                return Integer.toString(number);
+                return receipt;
             } finally {
                 Files.deleteIfExists(tmp);
             }
@@ -183,7 +200,7 @@ public class LocalStorageProvider implements StorageProvider {
     }
 
     @Override
-    public Optional<String> complete(ObjectKey key, String uploadId, List<Part> parts) {
+    public Optional<String> complete(ObjectKey key, String uploadId, List<Part> parts, String contentType) {
         Path dir = staging(key);
         try {
             if (parts.size() == 1) {
@@ -242,10 +259,12 @@ public class LocalStorageProvider implements StorageProvider {
 
     @Override
     public InputStream open(ObjectKey key, long offset, long length) {
+        RangeInputStream.endExclusive(offset, length);
+        if (length == 0) return InputStream.nullInputStream();
         try {
             var input = new FileInputStream(object(key).toFile());
             try {
-                input.getChannel().position(offset);
+                if (offset != 0) input.getChannel().position(offset);
                 return new RangeInputStream(input, length);
             } catch (IOException ex) {
                 input.close();

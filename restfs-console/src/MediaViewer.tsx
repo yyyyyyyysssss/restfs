@@ -18,6 +18,7 @@ type Source = { filename: string; type: string; url?: string; id?: string }
 function Player({ source }: { source: Source }) {
   const [url, setUrl] = useState(source.url)
   const [error, setError] = useState('')
+  const retried = useRef(false)
   useEffect(() => {
     if (source.url || !source.id) return
     let active = true
@@ -25,7 +26,40 @@ function Player({ source }: { source: Source }) {
       .catch(e => { if (active) setError(e.message) })
     return () => { active = false }
   }, [source.id, source.url])
-  function fail() { setError(tr('无法预览此格式，请下载后查看', 'Preview unavailable. Download to view.')) }
+  async function fail(event: React.SyntheticEvent<HTMLMediaElement | HTMLImageElement>) {
+    const element = event.currentTarget
+    const code = element instanceof HTMLMediaElement ? element.error?.code : undefined
+    if (code === 1) return
+    if (code === 3) {
+      setError(tr('媒体解码失败，请检查文件或浏览器的编码支持', 'Decoding failed. Check the file and browser codec support.'))
+      return
+    }
+    // MediaError hides HTTP status. Probe the same console route only on failure.
+    if (source.url?.startsWith('/api/v1/admin/') && element instanceof HTMLMediaElement) {
+      try {
+        const response = await fetch(source.url, { headers: { Range: 'bytes=0-0' }, signal: AbortSignal.timeout(8000) })
+        void response.body?.cancel()
+        if (!response.ok) {
+          setError(tr('媒体读取失败', 'Media request failed') + ' (HTTP ' + response.status + ')')
+          return
+        }
+        if (response.status !== 206 || !response.headers.get('Content-Range')?.startsWith('bytes 0-0/')) {
+          setError(tr('服务器未正确返回分段数据', 'Invalid byte range response'))
+          return
+        }
+        if (!retried.current && element.isConnected && element.currentTime === 0) {
+          retried.current = true
+          element.load()
+          return
+        }
+      } catch {
+        setError(tr('媒体请求失败或超时，请稍后重试', 'Media request failed or timed out. Try again.'))
+        return
+      }
+    }
+    setError(code === 2 ? tr('媒体传输中断，请重试', 'Media transfer interrupted. Try again.')
+      : tr('无法加载媒体，请重试或下载后查看', 'Unable to load media. Retry or download to view.'))
+  }
   if (error) return <p>{error}</p>
   if (!url) return <Spin size="large" />
   if (/^video\//i.test(source.type)) return <video controls playsInline autoPlay src={url} onError={fail} />

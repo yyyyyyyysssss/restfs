@@ -4,7 +4,6 @@ import {
   App,
   Button,
   Checkbox,
-  Drawer,
   Dropdown,
   Empty,
   Input,
@@ -59,6 +58,7 @@ import {
   type Config,
 } from './api'
 import { DetailButton, isMedia, MediaViewer } from './MediaViewer'
+import { SidePanel, Group, FileSummary, Properties } from './SidePanel'
 import { Art } from './Art'
 
 function date(s: string) {
@@ -518,55 +518,44 @@ export function Files({ apps, config, upload }: { apps: Application[]; config: C
         describe={f => ({ filename: f.filename, type: f.content_type, id: f.id,
           url: f.visibility === 'PUBLIC' ? '/api/v1/files/' + f.id + '/content' : undefined })}
         select={setMedia} details={setDetail} download={save} />}
-      <Drawer
-        size={480}
-        open={!!detail}
-        onClose={() => setDetail(undefined)}
-        title={detail?.filename}
-        destroyOnHidden
-      >
-        {detail && (
-          <>
-            {isMedia(detail.content_type)
-              ? <Button className="detail-play" onClick={() => { setDetail(undefined); setMedia(detail) }}>
-                  {tr('打开预览', 'Open preview')}</Button>
-              : <div className="preview"><Preview key={detail.id} file={detail} /></div>}
-            <div className="line spaced">
-              <Button type="primary" icon={<ArrowDownToLine size={16} />} onClick={() => save(detail)}>
-                {tr('下载', 'Download')}
-              </Button>
-              <Button icon={<Link2 size={16} />} onClick={() => shareFile(detail)}>
-                {tr('分享', 'Share')}
-              </Button>
-              <Button danger onClick={() => remove([detail])}>
-                {tr('删除', 'Delete')}
-              </Button>
-            </div>
-            <dl>
-              {Object.entries({
-                'File ID': detail.id,
-                [tr('应用', 'App')]: appName(apps, detail.app_id),
-                [tr('上传人', 'Subject')]: detail.subject || '—',
-                [tr('文件大小', 'Size')]: bytes(detail.size),
-                [tr('类型', 'Type')]: detail.content_type,
-                [tr('存储', 'Storage')]: detail.storage_id + ' / ' + detail.bucket,
-                [tr('可见性', 'Visibility')]: detail.visibility,
-                [tr('上传时间', 'Uploaded')]: date(detail.created_at),
-                [tr('状态', 'Status')]: detail.status,
-                ETag: detail.etag,
-                [tr('外部引用', 'External reference')]: detail.external_path || '—',
-                'SHA-256': detail.checksum || (detail.external_path ? '—' : tr('计算中', 'Pending')),
-                URL: location.origin + '/api/v1/files/' + detail.id + '/content',
-              }).map(([key, value]) => (
-                <div key={key}>
-                  <dt>{key}</dt>
-                  <dd onClick={() => copy(value)}>{value}</dd>
-                </div>
-              ))}
-            </dl>
-          </>
-        )}
-      </Drawer>
+      <SidePanel icon={FileText} title={tr('文件详情','File details')} open={!!detail}
+        onClose={() => setDetail(undefined)} destroyOnHidden
+        footer={detail && <>
+          <Button danger type="text" icon={<Trash2 size={16}/>} onClick={() => remove([detail])}>
+            {detail.external_path ? tr('解除引用','Unlink') : tr('删除','Delete')}
+          </Button>
+          <span className="grow"/>
+          <Button icon={<Link2 size={16}/>} onClick={() => shareFile(detail)}>{tr('分享','Share')}</Button>
+          <Button type="primary" icon={<ArrowDownToLine size={16}/>} onClick={() => save(detail)}>{tr('下载','Download')}</Button>
+        </>}>
+        {detail && <>
+          <FileSummary name={detail.filename} type={detail.content_type} size={detail.size} thumbnail={detail.thumbnail}>
+            {isMedia(detail.content_type) && <Button icon={<ArrowUpRight size={16}/>}
+              onClick={() => { setDetail(undefined); setMedia(detail) }}>{tr('打开预览','Open preview')}</Button>}
+          </FileSummary>
+          {!isMedia(detail.content_type) && /^(text\/|application\/(json|pdf)\b)/i.test(detail.content_type) &&
+            <div className="preview"><Preview key={detail.id} file={detail}/></div>}
+          <Group title={tr('基本信息','Overview')}>
+            <Properties rows={{
+              [tr('所属应用','App')]: appName(apps, detail.app_id),
+              [tr('存储位置','Storage')]: detail.storage_id + ' / ' + detail.bucket,
+              [tr('上传人','Subject')]: detail.subject || '—',
+              [tr('上传时间','Uploaded')]: date(detail.created_at),
+              [tr('可见性','Visibility')]: detail.visibility === 'PUBLIC' ? tr('公开','Public') : tr('私有','Private'),
+              [tr('状态','Status')]: detail.status,
+            }}/>
+          </Group>
+          <Group title={tr('标识与校验','Identifiers and integrity')}>
+            <Properties technical rows={{
+              'File ID': detail.id,
+              URL: location.origin + '/api/v1/files/' + detail.id + '/content',
+              ...(detail.external_path ? {[tr('外部引用','External reference')]: detail.external_path} : {}),
+              ETag: detail.etag,
+              'SHA-256': detail.checksum || (detail.external_path ? '—' : tr('计算中','Pending')),
+            }}/>
+          </Group>
+        </>}
+      </SidePanel>
       <Modal
         title={tr('分享文件', 'Share file')}
         open={!!share}

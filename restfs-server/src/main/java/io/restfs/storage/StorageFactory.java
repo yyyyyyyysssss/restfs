@@ -14,6 +14,20 @@ final class StorageFactory {
     private final Path base;
     private final List<String> allowedHosts;
 
+    @Value("${restfs.upload.staging-directory:}")
+    private String stagingDirectory = "";
+
+    private Path staging(StorageType type, String id) {
+        // Keep the default WebDAV layout so in-progress uploads survive an upgrade.
+        Path parent = stagingDirectory.isBlank()
+                ? base.resolve(type == StorageType.WEBDAV ? ".dav" : ".staging")
+                : Path.of(stagingDirectory).toAbsolutePath().normalize().resolve(type.name());
+        Path dir = parent.resolve(id);
+        if (Files.isSymbolicLink(parent) || Files.isSymbolicLink(dir))
+            throw ApiException.invalid("Invalid staging path");
+        return dir;
+    }
+
     StorageFactory(@Value("${file.root}") String root, @Value("${restfs.storage.allowed-hosts:}") String hosts) {
         base = Path.of(root).toAbsolutePath().normalize();
         allowedHosts = Arrays.stream(hosts.split(",")).map(String::trim).filter(s -> !s.isEmpty()).toList();
@@ -29,14 +43,17 @@ final class StorageFactory {
                     host, port, username, null, fingerprint, root);
         }
 
-        Settings merge(Settings previous) {
+        Settings merge(StorageType type, Settings previous) {
             if (previous == null) return this;
-            if (!Objects.equals(endpoint, previous.endpoint) || !Objects.equals(host, previous.host)
-                    || !Objects.equals(port, previous.port) || !Objects.equals(root, previous.root)
-                    || !Objects.equals(fingerprint, previous.fingerprint) || !Objects.equals(username, previous.username)
-                    || !Objects.equals(buckets, previous.buckets) || !Objects.equals(region, previous.region)
-                    || !Objects.equals(pathStyle, previous.pathStyle))
-                throw ApiException.conflict("Storage location is immutable. Create a new instance");
+            // A connection test must never forward saved credentials to a new destination.
+            boolean changed = switch (type) {
+                case S3 -> !Objects.equals(endpoint, previous.endpoint);
+                case WEBDAV -> !Objects.equals(endpoint, previous.endpoint) || !Objects.equals(username, previous.username);
+                case SFTP -> !Objects.equals(host, previous.host) || !Objects.equals(port, previous.port)
+                        || !Objects.equals(fingerprint, previous.fingerprint) || !Objects.equals(username, previous.username);
+                case LOCAL -> false;
+            };
+            if (changed) return this;
             return new Settings(buckets, endpoint, region, pathStyle, useProxy,
                     blank(accessKey) ? previous.accessKey : accessKey, blank(secretKey) ? previous.secretKey : secretKey,
                     blank(sessionToken) ? previous.sessionToken : sessionToken, host, port, username,
@@ -66,6 +83,8 @@ final class StorageFactory {
             if (s == null || s.buckets == null || s.buckets.isEmpty() || s.buckets.size() > 32)
                 throw ApiException.invalid("Specify 1 to 32 buckets");
             s.buckets.forEach(ObjectKey::validateBucket);
+            if (new HashSet<>(s.buckets).size() != s.buckets.size())
+                throw ApiException.invalid("Duplicate bucket");
             if (type == StorageType.S3 || type == StorageType.WEBDAV) {
                 if (blank(s.endpoint)) throw ApiException.invalid("Endpoint required");
                 URI uri = URI.create(s.endpoint);
@@ -98,12 +117,12 @@ final class StorageFactory {
                     if (blank(s.username) || blank(s.password) || blank(s.root) || blank(s.fingerprint))
                         throw ApiException.invalid("SFTP credentials, fingerprint and root required");
                     yield new SftpStorageProvider(s.host, s.port == null ? 22 : s.port, s.username, s.password,
-                            s.fingerprint, s.root, 16, 8, 0);
+                            s.fingerprint, s.root, 16, 8, 0, staging(type, id));
                 }
                 case WEBDAV -> {
                     if (s.buckets.size() != 1) throw ApiException.invalid("WebDAV requires one logical bucket");
                     if (blank(s.username) || blank(s.password)) throw ApiException.invalid("WebDAV credentials required");
-                    yield new WebDavStorageProvider(s.endpoint, s.username, s.password, base.resolve(".dav").resolve(id));
+                    yield new WebDavStorageProvider(s.endpoint, s.username, s.password, staging(type, id));
                 }
             };
         } catch (IllegalArgumentException e) {
@@ -112,6 +131,7 @@ final class StorageFactory {
     }
 
     void probe(StorageProvider provider, Settings settings) {
+        if (provider instanceof StagedStorageProvider staged) staged.probeStaging();
         if (provider instanceof S3StorageProvider s3) settings.buckets.forEach(s3::probe);
         else if (provider instanceof WebDavStorageProvider dav) dav.probe();
         else if (provider instanceof SftpStorageProvider ssh) ssh.probe();

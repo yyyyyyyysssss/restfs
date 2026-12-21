@@ -1,10 +1,11 @@
+import { Group, SidePanel } from './SidePanel'
 import { useState } from 'react'
 import {
   App,
   Alert,
   Button,
   Checkbox,
-  Drawer,
+  Radio,
   Form,
   Input,
   InputNumber,
@@ -17,6 +18,9 @@ import {
 } from 'antd'
 import {
   AppWindow,
+  Cloud,
+  Globe,
+  Cable,
   Star,
   X,
   ArrowUpRight,
@@ -31,6 +35,7 @@ import {
 import {
   api,
   bytes,
+  cache,
   invalidate,
   prefs,
   tr,
@@ -43,7 +48,7 @@ import {
   appName,
 } from './api'
 import { Transfers } from './Transfer'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import dayjs from 'dayjs'
 
 type Props = { apps: Application[]; config: Config }
@@ -85,7 +90,17 @@ function LocationEditor({ config, value = [], onChange }: {
 }
 
 export function Applications({ apps, config }: Props) {
-  const [editor, setEditor] = useState<Partial<Application>>()
+  const { state } = useLocation()
+  const source = apps.find(a => a.appId === state?.useSystemDefault)
+  const [editor, setEditor] = useState<Partial<Application> | undefined>(() => {
+    if (!source) return
+    const { defaultStorageId: storageId, defaultBucket: bucket } = config
+    const existing = source.locations.find(l => l.storageId === storageId && l.bucket === bucket)
+    return { ...source, locations: [
+      existing ?? { storageId, bucket, name: storageId + ' / ' + bucket },
+      ...source.locations.filter(l => l !== existing),
+    ] }
+  })
   const [keys, setKeys] = useState<Keys>()
   const [busy, setBusy] = useState(false)
   const { message, modal } = App.useApp()
@@ -100,8 +115,9 @@ export function Applications({ apps, config }: Props) {
         body,
         id ? 'PATCH' : 'POST',
       )
+      await cache.invalidateQueries({queryKey:['apps']})
       setEditor(undefined)
-      invalidate('apps')
+      if (source) navigate('/', {replace:true})
       if (res) setKeys(res)
       else message.success(tr('配置已更新', 'Settings saved'))
     } catch (e) {
@@ -184,16 +200,20 @@ export function Applications({ apps, config }: Props) {
           <p>{tr('创建应用后，即可开始上传文件。', 'Create an app to start uploading.')}</p>
         </div>
       )}
-      <Drawer
+      <SidePanel icon={AppWindow}
+        footer={<>
+          <Button onClick={() => source ? navigate('/', {replace:true}) : setEditor(undefined)}>{tr('取消','Cancel')}</Button>
+          <Button loading={busy} form="application-editor" htmlType="submit" type="primary">{tr('保存','Save')}</Button>
+        </>}
         open={!!editor}
         destroyOnHidden
-        onClose={() => setEditor(undefined)}
-        size={460}
+        onClose={() => source ? navigate('/', {replace:true}) : setEditor(undefined)}
         title={editor?.appId ? tr('编辑应用', 'Edit app') : tr('创建应用', 'New app')}
       >
         {editor && (
           <Form
             layout="vertical"
+            id="application-editor"
             key={editor.appId || 'create'}
             initialValues={{
               permissions: grants.slice(0, 5),
@@ -206,6 +226,7 @@ export function Applications({ apps, config }: Props) {
             }}
             onFinish={save}
           >
+            <Group title={tr('应用信息','Application')}>
             <Form.Item
               name="appName"
               label={tr('应用名称', 'Name')}
@@ -213,12 +234,20 @@ export function Applications({ apps, config }: Props) {
             >
               <Input maxLength={128} placeholder="Atlas" />
             </Form.Item>
-            <Form.Item name="locations" label={tr('存储位置','Locations')} rules={[{
+            </Group>
+            <Group title={tr('存储位置','Locations')}>
+            {source && <Alert type="info" showIcon message={tr(
+              '已将系统默认位置排到首位。保存后，应用将获得列表中各位置的访问权限，后续上传默认使用首项。已有文件不会迁移。',
+              'The system default is listed first. Saving grants access to the listed locations and uses the first for future uploads. Existing files stay in place.'
+            )}/>}
+            <Form.Item name="locations" rules={[{
               validator: (_, rows: Placement[]) => rows.length && rows.every(r => r.name.trim())
                 ? Promise.resolve() : Promise.reject(Error(tr('请填写位置名称','Name each location')))
             }]}>
               <LocationEditor config={config}/>
             </Form.Item>
+            </Group>
+            <Group title={tr('访问与限制','Access and limits')}>
             <Form.Item name="defaultVisibility" label={tr('默认访问权限','Default visibility')}>
               <Select options={[{value:'PRIVATE', label:tr('私有','Private')},
                 {value:'PUBLIC',label:tr('公开（需 PUBLIC 权限）','Public (requires PUBLIC)')}]}/>
@@ -247,12 +276,10 @@ export function Applications({ apps, config }: Props) {
                 <Switch />
               </Form.Item>
             )}
-            <Button block loading={busy} htmlType="submit" type="primary">
-              {tr('保存', 'Save')}
-            </Button>
+            </Group>
           </Form>
         )}
-      </Drawer>
+      </SidePanel>
       <Modal
         open={!!keys}
         title={tr('保存应用凭证', 'Save credentials')}
@@ -460,7 +487,17 @@ export function Storage({ config, apps }: Props) {
   const [busy, setBusy] = useState(false)
   const [form] = Form.useForm()
   const protocol = Form.useWatch('type', form)
-  const locked = !!editor?.version
+  const editing = !!editor?.version
+  const values = Form.useWatch([], form) ?? {}
+  const previous = editor?.config
+  const changed = (...fields: string[]) => editing && fields.some(key => (values[key] ?? null) !== (previous?.[key] ?? null))
+  const credentialsChanged = protocol === 'S3' ? changed('endpoint')
+    : protocol === 'WEBDAV' ? changed('endpoint', 'username')
+    : protocol === 'SFTP' && changed('host', 'port', 'fingerprint', 'username')
+  const keepSecrets = editing && !credentialsChanged
+  const locationChanged = credentialsChanged || (protocol === 'SFTP' && changed('root'))
+    || (protocol === 'S3' && changed('region', 'pathStyle'))
+  const removed = editing ? previous?.buckets.filter(bucket => !values.buckets?.includes(bucket)) ?? [] : []
   const required = [{ required: true }]
   const refresh = () => invalidate('storages', 'storage-config', 'overview')
   function open(row: Partial<Instance>) {
@@ -478,6 +515,7 @@ export function Storage({ config, apps }: Props) {
         message.success(tr('连接成功', 'Connected') + ' · ' + result.latency + ' ms')
       } else {
         await api('storages', body)
+        invalidate('storages/' + storageId + '/objects')
         edit(undefined)
         refresh()
         message.success(tr('存储配置已生效', 'Storage saved'))
@@ -489,6 +527,7 @@ export function Storage({ config, apps }: Props) {
     try {
       await api('storages/' + row.storageId + '/' + action + '?version=' + row.version, {})
       refresh()
+      if (action === 'default') message.success(tr('系统默认存储已更新。已有应用保留各自的上传位置。', 'System default updated. Existing apps keep their upload locations.'))
     } catch (e) { message.error((e as Error).message) }
   }
   function confirm(row: Instance, action: string) {
@@ -500,8 +539,8 @@ export function Storage({ config, apps }: Props) {
     })
   }
   const secret = (key: string, label: string, optional = false) => (
-    <Form.Item name={key} label={label} rules={locked || optional ? [] : required}>
-      <Input.Password autoComplete="new-password" placeholder={locked ? tr('留空保留原值', 'Leave blank to keep') : ''} />
+    <Form.Item name={key} label={label} rules={keepSecrets || optional ? [] : required}>
+      <Input.Password autoComplete="new-password" placeholder={keepSecrets ? tr('留空保留原值', 'Leave blank to keep') : ''} />
     </Form.Item>
   )
   return (
@@ -518,7 +557,7 @@ export function Storage({ config, apps }: Props) {
             <div className="line wrap">
               <span className="symbol">{row.type === 'LOCAL' ? <HardDrive /> : <Server />}</span>
               <h2 className="grow">{row.name}</h2>
-              {row.primary && <Tag color="blue">{tr('默认', 'Default')}</Tag>}
+              {row.primary && <Tag color="blue">{tr('系统默认', 'System default')}</Tag>}
               <Tag color={row.enabled ? 'green' : 'default'}>{row.enabled ? tr('启用中', 'Enabled') : tr('已禁用', 'Disabled')}</Tag>
             </div>
             <p style={{ overflowWrap: 'anywhere' }}>{row.type} · <code>{row.storageId}</code></p>
@@ -527,7 +566,7 @@ export function Storage({ config, apps }: Props) {
             <div className="line wrap">
               {row.enabled && <Button type="primary" onClick={() => navigate('/explorer?storageId=' + row.storageId)}>{tr('浏览', 'Browse')}</Button>}
               <Button onClick={() => open(row)}>{tr('配置与测试', 'Edit & test')}</Button>
-              {!row.primary && row.enabled && <Button onClick={() => change(row, 'default')}>{tr('设为默认', 'Make default')}</Button>}
+              {!row.primary && row.enabled && <Button onClick={() => change(row, 'default')}>{tr('设为系统默认', 'Set system default')}</Button>}
               {!row.primary && <Button type="text" onClick={() => row.enabled ? confirm(row, 'disable') : change(row, 'enable')}>
                 {row.enabled ? tr('禁用', 'Disable') : tr('启用', 'Enable')}</Button>}
               {!row.enabled && row.storageId !== 'LOCAL' && <Button danger type="text" onClick={() => confirm(row, 'delete')}>{tr('删除', 'Delete')}</Button>}
@@ -535,44 +574,72 @@ export function Storage({ config, apps }: Props) {
           </section>
         ))}
       </div>
-      <Drawer open={!!editor} forceRender onClose={() => edit(undefined)} width={490}
-        title={locked ? tr('存储配置', 'Edit storage') : tr('新增存储', 'Add storage')}
-        footer={<div className="line"><Button loading={busy} onClick={() => submit(true)}>{tr('测试连接', 'Test connection')}</Button>
-          <Button loading={busy} type="primary" onClick={() => submit(false)}>{tr('验证并保存', 'Verify & save')}</Button></div>}>
+      <SidePanel icon={HardDrive} open={!!editor} forceRender onClose={() => edit(undefined)}
+        title={editing ? tr('存储配置', 'Edit storage') : tr('新增存储', 'Add storage')}
+        footer={<><Button icon={<Cable size={16}/>} loading={busy} onClick={() => submit(true)}>{tr('测试连接', 'Test connection')}</Button>
+          <Button loading={busy} type="primary" onClick={() => submit(false)}>{tr('验证并保存', 'Verify & save')}</Button></>}>
         <Form form={form} layout="vertical" preserve={false}>
-          <Form.Item name="type" label={tr('存储类型', 'Protocol')} rules={required}>
-            <Select disabled={locked} options={['S3','SFTP','WEBDAV','LOCAL'].map(value => ({ value }))} />
-          </Form.Item>
+          <Group title={tr('存储类型','Protocol')}>
+            <Form.Item name="type" rules={required}>
+              <Radio.Group className="protocols" disabled={editing} aria-label={tr('存储类型','Protocol')}>
+                {[
+                  {value:'S3', label:'S3', Icon:Cloud},
+                  {value:'SFTP', label:'SFTP', Icon:Server},
+                  {value:'WEBDAV', label:'WebDAV', Icon:Globe},
+                  {value:'LOCAL', label:tr('本地','Local'), Icon:HardDrive},
+                ].map(({value,label,Icon}) => <Radio.Button key={value} value={value}>
+                  <Icon size={21} strokeWidth={1.7}/>{label}
+                </Radio.Button>)}
+              </Radio.Group>
+            </Form.Item>
+          </Group>
+          <Group title={tr('实例信息','Instance')}>
+          <div className="panel-pair">
           <Form.Item name="name" label={tr('实例名称', 'Name')} rules={required}><Input maxLength={128}/></Form.Item>
           <Form.Item name="storageId" label={tr('实例编码', 'Storage ID')}
             rules={[{ required:true, pattern: /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/ }]}>
-            <Input disabled={locked} placeholder="home-nas" />
+            <Input disabled={editing} placeholder="home-nas" />
           </Form.Item>
-          <Form.Item name="buckets" label={tr('存储桶（首项为默认）', 'Buckets (first is default)')} rules={required}>
-            <Select disabled={locked} mode="tags" tokenSeparators={[',']} />
+          </div>
+          <Form.Item name="buckets" label={tr('存储桶（首项为默认）', 'Buckets (first is default)')} rules={required}
+            extra={removed.length ? tr('只能移除未被文件、上传任务或应用引用的桶。不会删除桶内文件。', 'Only unreferenced buckets can be removed. Files are kept.') : undefined}>
+            <Select mode="tags" tokenSeparators={[',']} />
           </Form.Item>
+          </Group>
+          {protocol && protocol !== 'LOCAL' && <Group title={tr('连接设置','Connection')}>
           {(protocol === 'S3' || protocol === 'WEBDAV') && <Form.Item name="endpoint" label={protocol === 'WEBDAV' ? tr('WebDAV 根目录 URL', 'WebDAV root URL') : 'Endpoint'} rules={required}>
-            <Input disabled={locked} placeholder={protocol === 'WEBDAV' ? 'https://nas.example.com/dav/' : 'https://s3.example.com'} />
+            <Input placeholder={protocol === 'WEBDAV' ? 'https://nas.example.com/dav/' : 'https://s3.example.com'} />
           </Form.Item>}
           {protocol === 'S3' && <>
-            <Form.Item name="region" label="Region"><Input disabled={locked} placeholder="us-east-1" /></Form.Item>
-            {secret('accessKey', 'Access Key')}{secret('secretKey','Secret Key')}{secret('sessionToken','Session Token',true)}
-            <Form.Item name="pathStyle" valuePropName="checked"><Checkbox disabled={locked}>Path Style</Checkbox></Form.Item>
-            <Form.Item name="useProxy" valuePropName="checked"><Checkbox>{tr('使用系统代理', 'Use system proxy')}</Checkbox></Form.Item>
+            <Form.Item name="region" label="Region"><Input placeholder="us-east-1" /></Form.Item>
+            <div className="panel-flags">
+              <Form.Item name="pathStyle" valuePropName="checked"><Checkbox>Path Style</Checkbox></Form.Item>
+              <Form.Item name="useProxy" valuePropName="checked"><Checkbox>{tr('使用系统代理', 'Use system proxy')}</Checkbox></Form.Item>
+            </div>
           </>}
           {protocol === 'SFTP' && <>
-            <Form.Item name="host" label={tr('主机', 'Host')} rules={required}><Input disabled={locked}/></Form.Item>
-            <Form.Item name="port" label={tr('端口', 'Port')}><InputNumber min={1} max={65535} disabled={locked} placeholder="22"/></Form.Item>
-            <Form.Item name="fingerprint" label={tr('主机指纹', 'Host fingerprint')} rules={required}><Input disabled={locked} placeholder="SHA256:..."/></Form.Item>
-            <Form.Item name="root" label={tr('根目录', 'Root folder')} rules={required}><Input disabled={locked}/></Form.Item>
+            <div className="panel-pair host-port">
+            <Form.Item name="host" label={tr('主机', 'Host')} rules={required}><Input /></Form.Item>
+            <Form.Item name="port" label={tr('端口', 'Port')}><InputNumber min={1} max={65535} placeholder="22"/></Form.Item>
+            </div>
+            <Form.Item name="fingerprint" label={tr('主机指纹', 'Host fingerprint')} rules={required}><Input placeholder="SHA256:..."/></Form.Item>
+            <Form.Item name="root" label={tr('根目录', 'Root folder')} rules={required}><Input /></Form.Item>
+          </>}
+          </Group>}
+          {protocol && protocol !== 'LOCAL' && <Group title={tr('身份验证','Authentication')}>
+          {protocol === 'S3' && <>
+            {secret('accessKey', 'Access Key')}{secret('secretKey','Secret Key')}{secret('sessionToken','Session Token',true)}
           </>}
           {(protocol === 'SFTP' || protocol === 'WEBDAV') && <>
-            <Form.Item name="username" label={tr('用户名', 'Username')} rules={required}><Input disabled={locked}/></Form.Item>
+            <Form.Item name="username" label={tr('用户名', 'Username')} rules={required}><Input /></Form.Item>
             {secret('password',tr('密码','Password'))}
           </>}
-          {locked && <Alert type="info" message={tr('存储位置已锁定。更换地址或目录请新增实例。','Create another instance to change the storage location.')} />}
+          </Group>}
+          {locationChanged && <Alert type="warning" showIcon
+            message={tr('修改位置不会迁移文件，原有文件和上传任务可能无法访问。', 'Changing the location does not move files. Existing files and uploads may become inaccessible.')}
+            description={credentialsChanged ? tr('连接信息已变更，请重新填写凭据。', 'Enter credentials again for the new connection.') : undefined} />}
         </Form>
-      </Drawer>
+      </SidePanel>
       <section className="surface section">
         <h3>Buckets</h3>
         {config.buckets.map((name) => {

@@ -15,11 +15,14 @@ import org.apache.sshd.common.keyprovider.KeyIdentityProvider;
 import org.apache.sshd.common.session.SessionHeartbeatController;
 import org.apache.sshd.sftp.client.SftpClient;
 import org.apache.sshd.sftp.client.SftpClientFactory;
+import org.apache.sshd.sftp.client.impl.AbstractSftpClient;
+import org.apache.sshd.sftp.client.impl.SftpInputStreamAsync;
 import org.apache.sshd.sftp.common.SftpConstants;
 import org.apache.sshd.sftp.common.SftpException;
 
 import java.io.*;
 import java.nio.channels.Channels;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.security.DigestOutputStream;
 import java.util.HexFormat;
@@ -27,10 +30,9 @@ import org.apache.commons.codec.digest.DigestUtils;
 import java.util.List;
 import java.util.Set;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
-public class SftpStorageProvider implements StorageProvider {
+public class SftpStorageProvider extends StagedStorageProvider {
     private static final Duration TIMEOUT = Duration.ofSeconds(15);
     private final SshClient client;
     private final GenericObjectPool<Connection> pool;
@@ -42,7 +44,8 @@ public class SftpStorageProvider implements StorageProvider {
                                String fingerprint, String root,
                                int maxTotal,
                                int maxIdle,
-                               int minIdle) {
+                               int minIdle, Path stagingRoot) {
+        super(stagingRoot);
         if (host.isBlank() || username.isBlank() || password.isEmpty() || port < 1 || port > 65535
                 || !fingerprint.matches("SHA256:[A-Za-z0-9+/]{43}") || !root.startsWith("/") || root.contains("..")) {
             throw new IllegalArgumentException("Invalid SFTP connection, host fingerprint or absolute root");
@@ -308,13 +311,28 @@ public class SftpStorageProvider implements StorageProvider {
         });
     }
 
+    private static OutputStream createUpload(SftpClient sftp, String temp) throws IOException {
+        try {
+            return create(sftp, temp);
+        } catch (SftpException ex) {
+            // A disconnected writer can leave its exclusive temporary file behind.
+            // Managed keys are unique per upload. Never follow or replace symlinks.
+            if (ex.getStatus() != SftpConstants.SSH_FX_FILE_ALREADY_EXISTS
+                    && ex.getStatus() != SftpConstants.SSH_FX_FAILURE) throw ex;
+            var attr = sftp.lstat(temp);
+            if (!attr.isRegularFile() || attr.isSymbolicLink()) throw ex;
+            sftp.remove(temp);
+            return create(sftp, temp);
+        }
+    }
+
     @Override
     public String upload(ObjectKey key, String contentType, Supplier<InputStream> data, long size) {
         return execute(sftp -> {
             String target = path(key);
             String temp = target + ".upload";
             try (var input = data.get()) {
-                try (var output = create(sftp, temp)) {
+                try (var output = createUpload(sftp, temp)) {
                     if (input.transferTo(output) != size) throw new EOFException("Incomplete upload");
                 }
             }
@@ -332,16 +350,10 @@ public class SftpStorageProvider implements StorageProvider {
         });
     }
 
-    @Override
-    public String initiate(ObjectKey key, String contentType) {
-        return execute(sftp -> {
-            mkdirs(sftp, path(key) + ".parts");
-            return key.key();
-        });
-    }
-
+    // Pre-staging uploads have the object key as their ID and parts on the SFTP server.
     @Override
     public String writePart(ObjectKey key, String uploadId, int number, Supplier<InputStream> data, long size) {
+        if (!key.key().equals(uploadId)) return super.writePart(key, uploadId, number, data, size);
         return execute(sftp -> {
             // Lease retries write separate files. Only the committed receipt participates in the merge.
             String tag = SecureRandomUtils.newObjectKey();
@@ -353,7 +365,8 @@ public class SftpStorageProvider implements StorageProvider {
     }
 
     @Override
-    public Optional<String> complete(ObjectKey key, String uploadId, List<Part> parts) {
+    public Optional<String> complete(ObjectKey key, String uploadId, List<Part> parts, String contentType) {
+        if (!key.key().equals(uploadId)) return super.complete(key, uploadId, parts, contentType);
         return execute(sftp -> {
             String file = path(key);
             String dir = file + ".parts/";
@@ -380,12 +393,11 @@ public class SftpStorageProvider implements StorageProvider {
     }
 
     @Override
-    public void afterComplete(ObjectKey key, String uploadId) {
-        abort(key, uploadId);
-    }
-
-    @Override
     public void abort(ObjectKey key, String uploadId) {
+        if (!key.key().equals(uploadId)) {
+            super.abort(key, uploadId);
+            return;
+        }
         execute(sftp -> {
             String dir = path(key) + ".parts";
             try {
@@ -416,28 +428,26 @@ public class SftpStorageProvider implements StorageProvider {
 
     @Override
     public InputStream open(ObjectKey key, long offset, long length) {
-        return open(key, offset, length, false);
-    }
-
-    @Override
-    public InputStream openSequential(ObjectKey key, long size) {
-        // A small cached thumbnail fits in one READ. Avoid the async stream's extra size query.
-        return open(key, 0, size, size > 32 * 1024);
-    }
-
-    private InputStream open(ObjectKey key, long offset, long length, boolean sequential) {
+        long end = RangeInputStream.endExclusive(offset, length);
+        if (length == 0) return InputStream.nullInputStream();
         Connection conn = null;
         try {
             conn = pool.borrowObject();
-            // MINA's stream pipelines READ packets. A remote channel waits for each individual read.
             var sftp = conn.sftp();
-            var input = sequential ? sftp.read(readPath(sftp, key))
-                    : Channels.newInputStream(sftp.openRemoteFileChannel(readPath(sftp, key), SftpClient.OpenMode.Read)
-                            .position(offset));
+            var input = readRange(sftp, readPath(sftp, key), offset, end);
             Connection leased = conn;
             return new RangeInputStream(new FilterInputStream(input) {
-                private final AtomicBoolean closed = new AtomicBoolean(false);
-                private boolean broken = false;
+                private boolean broken;
+
+                @Override
+                public int read() throws IOException {
+                    try {
+                        return super.read();
+                    } catch (IOException ex) {
+                        broken = true;
+                        throw ex;
+                    }
+                }
 
                 @Override
                 public int read(byte[] b, int off, int len) throws IOException {
@@ -451,15 +461,13 @@ public class SftpStorageProvider implements StorageProvider {
 
                 @Override
                 public void close() throws IOException {
-                    if (closed.compareAndSet(false, true)) {
-                        try {
-                            super.close();
-                        } catch (IOException ex) {
-                            broken = true;
-                            throw ex;
-                        } finally {
-                            release(leased, broken);
-                        }
+                    try {
+                        super.close();
+                    } catch (IOException ex) {
+                        broken = true;
+                        throw ex;
+                    } finally {
+                        release(leased, broken);
                     }
                 }
             }, length);
@@ -469,6 +477,24 @@ public class SftpStorageProvider implements StorageProvider {
         } catch (Exception ex) {
             release(conn, true);
             throw new StorageException(ex);
+        }
+    }
+
+    static InputStream readRange(SftpClient sftp, String path, long offset, long end) throws IOException {
+        // MINA pipelines READ packets from the requested offset. Supply the known end to avoid a STAT.
+        int packet = 32 * 1024;
+        if (end - offset > packet && sftp instanceof AbstractSftpClient client) {
+            var handle = client.open(path, SftpClient.OpenMode.Read);
+            // MINA queues a READ while requestOffset <= its supplied bound.
+            return new SftpInputStreamAsync(client, packet, offset, end - 1, path, handle);
+        }
+        var channel = sftp.openRemoteFileChannel(path, SftpClient.OpenMode.Read);
+        try {
+            if (offset != 0) channel.position(offset);
+            return Channels.newInputStream(channel);
+        } catch (IOException | RuntimeException ex) {
+            channel.close();
+            throw ex;
         }
     }
 

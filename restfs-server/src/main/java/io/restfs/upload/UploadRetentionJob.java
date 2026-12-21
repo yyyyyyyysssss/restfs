@@ -24,7 +24,7 @@ public class UploadRetentionJob {
     private final TransactionTemplate tx;
     private final StorageRegistry registry;
     private final Buckets buckets;
-    private final org.springframework.jdbc.core.JdbcTemplate db;
+    private final UploadGrantMapper grants;
 
     @Value("${restfs.cleanup.retention:7d}")
     private Duration retention;
@@ -39,8 +39,7 @@ public class UploadRetentionJob {
         try {
             for (int round = 0; round < 20; round++) {
                 if (maintenance.stopping()) return;
-                if (db.update("DELETE FROM upload_grant WHERE expires_at < ? LIMIT " + batch,
-                        LocalDateTime.now(ZoneOffset.UTC).minusMinutes(1)) < batch) break;
+                if (grants.deleteExpired(LocalDateTime.now(ZoneOffset.UTC).minusMinutes(1), batch) < batch) break;
             }
             var cutoff = LocalDateTime.now(ZoneOffset.UTC).minus(retention);
             for (var state : new UploadStatus[]{COMPLETED, ABORTED, EXPIRED}) {

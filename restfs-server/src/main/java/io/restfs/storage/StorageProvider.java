@@ -16,7 +16,8 @@ public interface StorageProvider extends AutoCloseable, StorageBrowser {
     record Part(int number, String etag, long size) {
     }
 
-    record Metadata(String etag, long size) {
+    record Metadata(String etag, long size, String contentType) {
+        public Metadata(String etag, long size) { this(etag, size, null); }
     }
 
     StorageType type();
@@ -39,8 +40,12 @@ public interface StorageProvider extends AutoCloseable, StorageBrowser {
 
     String writePart(ObjectKey key, String uploadId, int number, Supplier<InputStream> data, long size);
 
+    default Optional<String> complete(ObjectKey key, String uploadId, List<Part> parts) {
+        return complete(key, uploadId, parts, "application/octet-stream");
+    }
+
     /** Return the full SHA-256 if the provider streams the parts during assembly. */
-    Optional<String> complete(ObjectKey key, String uploadId, List<Part> parts);
+    Optional<String> complete(ObjectKey key, String uploadId, List<Part> parts, String contentType);
 
     default void afterComplete(ObjectKey key, String uploadId) {
     }

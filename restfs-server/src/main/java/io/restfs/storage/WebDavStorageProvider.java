@@ -20,16 +20,16 @@ import org.apache.hc.core5.util.Timeout;
 import java.io.*;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.*;
+import java.nio.file.Path;
 import java.util.*;
 import java.util.function.Supplier;
 
-final class WebDavStorageProvider implements StorageProvider {
+final class WebDavStorageProvider extends StagedStorageProvider {
     private final String endpoint;
-    private final LocalStorageProvider staging;
     private final CloseableHttpClient client;
 
     WebDavStorageProvider(String endpoint, String user, String password, Path root) {
+        super(root);
         this.endpoint = endpoint.replaceFirst("/+$", "") + "/";
         var credentials = new BasicCredentialsProvider();
         credentials.setCredentials(new AuthScope(HttpHost.create(URI.create(this.endpoint))),
@@ -41,7 +41,6 @@ final class WebDavStorageProvider implements StorageProvider {
                         .setTargetPreferredAuthSchemes(List.of(StandardAuthScheme.DIGEST, StandardAuthScheme.BASIC))
                         .setResponseTimeout(Timeout.ofSeconds(90))
                         .setConnectionRequestTimeout(Timeout.ofSeconds(15)).build()).build();
-        staging = new LocalStorageProvider(root.toString());
     }
 
     @Override public StorageType type() { return StorageType.WEBDAV; }
@@ -207,7 +206,7 @@ final class WebDavStorageProvider implements StorageProvider {
             }
             var put = request("PUT", path(key));
             try (var stream = data.get()) {
-                put.setEntity(new InputStreamEntity(stream, size, ContentType.APPLICATION_OCTET_STREAM));
+                put.setEntity(new InputStreamEntity(stream, size, ContentType.parse(contentType)));
                 try (var response = send(context, put, 200, 201, 204)) { return etag(response, key); }
             }
         } catch (IOException e) { throw new StorageException(e); }
@@ -217,34 +216,6 @@ final class WebDavStorageProvider implements StorageProvider {
         var tag = response.getFirstHeader("ETag");
         return tag == null ? key.key() : tag.getValue().replace("\"", "");
     }
-
-    @Override public String initiate(ObjectKey key, String contentType) { return staging.initiate(key, contentType); }
-    @Override public String writePart(ObjectKey key, String id, int n, Supplier<InputStream> data, long size) {
-        return staging.writePart(key, id, n, data, size);
-    }
-
-    @Override public Optional<String> complete(ObjectKey key, String id, List<Part> parts) {
-        var dir = staging.stagingDirectory(key);
-        long size = parts.stream().mapToLong(Part::size).sum();
-        upload(key, "application/octet-stream", () -> {
-            var iterator = parts.iterator();
-            return new SequenceInputStream(new Enumeration<InputStream>() {
-                public boolean hasMoreElements() { return iterator.hasNext(); }
-                public InputStream nextElement() {
-                    var part = iterator.next();
-                    Path path = dir.resolve(Integer.toString(part.number()));
-                    try {
-                        if (Files.size(path) != part.size()) throw new EOFException("Incomplete staged part");
-                        return Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS);
-                    } catch (IOException e) { throw new StorageException(e); }
-                }
-            });
-        }, size);
-        return Optional.empty();
-    }
-
-    @Override public void afterComplete(ObjectKey key, String id) { staging.abort(key, id); }
-    @Override public void abort(ObjectKey key, String id) { staging.abort(key, id); }
 
     @Override public Optional<Metadata> stat(ObjectKey key) {
         try (var r = send(request("HEAD", readPath(key)), 200, 404)) {
@@ -256,25 +227,47 @@ final class WebDavStorageProvider implements StorageProvider {
     }
 
     @Override public InputStream open(ObjectKey key, long offset, long length) {
+        long end = RangeInputStream.endExclusive(offset, length) - 1;
         if (length == 0) return InputStream.nullInputStream();
         var get = request("GET", readPath(key));
-        long end = Math.addExact(offset, length - 1);
         get.setHeader("Range", "bytes=" + offset + "-" + end);
+        get.setHeader("Accept-Encoding", "identity");
         try {
-            var response = send(get, 200, 206);
-            try {
-                var body = response.getEntity().getContent();
-                if (response.getCode() == 200) body.skipNBytes(offset);
-                else {
-                    var range = response.getFirstHeader("Content-Range");
-                    if (range == null || !range.getValue().startsWith("bytes " + offset + "-" + end + "/"))
-                        throw new IOException("Invalid WebDAV range");
+            return rangeBody(get, send(get, 200, 206), offset, length);
+        } catch (IOException e) {
+            throw new StorageException(e);
+        }
+    }
+
+    static InputStream rangeBody(HttpUriRequestBase get, ClassicHttpResponse response,
+                                 long offset, long length) throws IOException {
+        try {
+            var entity = response.getEntity();
+            if (entity == null) throw new IOException("Missing WebDAV response body");
+            long size = entity.getContentLength();
+            boolean partial = response.getCode() == 206;
+            if (partial) {
+                var range = response.getFirstHeader("Content-Range");
+                if (range == null || !RangeInputStream.matches(range.getValue(), offset, offset + length - 1)
+                        || (size >= 0 && size != length)) throw new IOException("Invalid WebDAV range");
+            } else if (size >= 0 && size < offset + length) {
+                throw new EOFException("Incomplete WebDAV object");
+            }
+            var body = entity.getContent();
+            // Some DAV servers ignore Range. Skip only on a full response.
+            if (!partial && offset > 0) body.skipNBytes(offset);
+            return new RangeInputStream(body, length) {
+                @Override protected void closeSource(boolean complete) throws IOException {
+                    // Closing an HTTP entity normally can drain a multi-GB tail after a seek.
+                    if (!complete || (!partial && size != offset + length)) get.cancel();
+                    response.close();
                 }
-                return new RangeInputStream(new FilterInputStream(body) {
-                    @Override public void close() throws IOException { response.close(); }
-                }, length);
-            } catch (IOException | RuntimeException e) { response.close(); throw e; }
-        } catch (IOException e) { throw new StorageException(e); }
+            };
+        } catch (IOException | RuntimeException failure) {
+            get.cancel();
+            try { response.close(); } catch (IOException close) { failure.addSuppressed(close); }
+            throw failure;
+        }
     }
 
     @Override public Metadata put(ObjectKey key, String type, byte[] bytes) {

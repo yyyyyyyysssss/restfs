@@ -2,7 +2,6 @@ package io.restfs.upload;
 
 import io.restfs.auth.Access;
 import io.restfs.file.FileVisibility;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
@@ -55,7 +54,7 @@ public class UploadService {
     private final Buckets buckets;
     private final FileService files;
     private final TransactionTemplate tx;
-    private final JdbcTemplate db;
+    private final UploadGrantMapper grants;
 
     // Only delegated creation consumes a grant. Never touch this table on a part request.
     private <T> T create(String hash, java.util.function.Supplier<T> insert) {
@@ -63,8 +62,7 @@ public class UploadService {
         if (expiry == null) return insert.get();
         return tx.execute(status -> {
             if (!expiry.isAfter(java.time.Instant.now())) throw new ApiException(ErrorCode.UNAUTHENTICATED, "Expired grant");
-            db.update("INSERT INTO upload_grant(grant_key, expires_at) VALUES (?, ?)",
-                    hash, LocalDateTime.ofInstant(expiry, ZoneOffset.UTC));
+            grants.insert(new UploadGrant(hash, LocalDateTime.ofInstant(expiry, ZoneOffset.UTC)));
             return insert.get();
         });
     }
@@ -553,11 +551,15 @@ public class UploadService {
             if (records.size() != task.getTotalParts()) throw ApiException.conflict("Missing parts");
             // A previous attempt may have published the object before the DB commit.
             var existing = task.getStatus() == RECOVERING ? storage.stat(key) : Optional.<StorageProvider.Metadata>empty();
+            // Interrupted sequential writes can leave a partial object. Replay from the staged parts.
+            if (storage.type().multipartStrategy() == MultipartStrategy.FILESYSTEM) {
+                existing = existing.filter(object -> object.size() == task.getTotalSize());
+            }
             String checksum = records.size() == 1 ? records.getFirst().getChecksum() : null;
             if (existing.isEmpty()) {
                 var ordered = records.stream().map(p ->
                         new StorageProvider.Part(p.getPartNumber(), p.getEtag(), p.getPartSize())).toList();
-                checksum = storage.complete(key, task.getStorageUploadId(), ordered).orElse(checksum);
+                checksum = storage.complete(key, task.getStorageUploadId(), ordered, task.getContentType()).orElse(checksum);
             }
             var metadata = existing.or(() -> storage.stat(key))
                     .orElseThrow(() -> new StorageException("Object not visible"));
@@ -632,7 +634,7 @@ public class UploadService {
         var storage = registry.require(task.getStorageId());
         storage.abort(task.location(), task.getStorageUploadId());
         // A failed merge may have published bytes without a committed file record.
-        if (task.getMergeAttempts() > 0) storage.delete(task.location());
+        if (task.getMergeAttempts() > 0) storage.discardUpload(task.location());
         tx.executeWithoutResult(status -> {
             var current = lookup(id, true);
             if (current.getStatus() != ABORTING && current.getStatus() != EXPIRING) return;

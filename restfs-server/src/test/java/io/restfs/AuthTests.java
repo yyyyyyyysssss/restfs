@@ -239,6 +239,7 @@ class AuthTests {
         var response = mvc.perform(get(base + "/content").cookie(cookie).param("bucket","restfs")
                         .param("path",folder+"/"+key).header("Range","bytes=2-5"))
                 .andExpect(request().asyncStarted()).andReturn();
+        assertEquals(java.time.Duration.ofHours(2).toMillis(), response.getRequest().getAsyncContext().getTimeout());
         mvc.perform(asyncDispatch(response)).andExpect(status().isPartialContent())
                 .andExpect(content().contentType("video/mp4")).andExpect(header().doesNotExist("Content-Disposition"))
                 .andExpect(content().string("2345"));

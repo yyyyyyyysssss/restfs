@@ -4,7 +4,20 @@ import com.fasterxml.jackson.annotation.JsonCreator;
 import java.util.Locale;
 
 public enum StorageType {
-    LOCAL, S3, SFTP, WEBDAV;
+    LOCAL(MultipartStrategy.FILESYSTEM),
+    S3(MultipartStrategy.NATIVE),
+    SFTP(MultipartStrategy.FILESYSTEM),
+    WEBDAV(MultipartStrategy.FILESYSTEM);
+
+    private final MultipartStrategy multipartStrategy;
+
+    StorageType(MultipartStrategy multipartStrategy) {
+        this.multipartStrategy = multipartStrategy;
+    }
+
+    public MultipartStrategy multipartStrategy() {
+        return multipartStrategy;
+    }
 
     @JsonCreator
     public static StorageType parse(String value) {

@@ -7,7 +7,7 @@ import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization;
-import org.springframework.jdbc.core.JdbcTemplate;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.ObjectMapper;
@@ -25,17 +25,17 @@ public final class StorageRegistry {
     private record Snapshot(String primary, Map<String,Entry> entries, Map<String,List<String>> buckets) {}
     private volatile Snapshot state;
     private final StorageFactory factory;
-    private final JdbcTemplate db;
+    private final StorageInstanceMapper instances;
     private final TransactionTemplate tx;
     private final ObjectMapper json;
     private final String master;
     private final List<String> initialBuckets;
 
-    StorageRegistry(StorageFactory factory, JdbcTemplate db, TransactionTemplate tx, ObjectMapper json,
+    StorageRegistry(StorageFactory factory, StorageInstanceMapper instances, TransactionTemplate tx, ObjectMapper json,
                     @Value("${restfs.storage.master-key}") String master, @Value("${file.bucket}") String bucket,
                     @Value("${file.buckets:}") String extra) {
         this.factory = factory;
-        this.db = db;
+        this.instances = instances;
         this.tx = tx;
         this.json = json;
         this.master = master;
@@ -57,23 +57,22 @@ public final class StorageRegistry {
 
     @PostConstruct
     void start() {
-        if (db.queryForObject("SELECT COUNT(*) FROM storage_instance", Integer.class) == 0) {
+        if (instances.selectCount(null) == 0) {
             var config = json.convertValue(Map.of("buckets", initialBuckets), Settings.class);
             var local = new Input("LOCAL", "Local", StorageType.LOCAL, config, 1L);
-            db.update("INSERT INTO storage_instance(storage_id,name,storage_type,config_ciphertext,enabled,is_default) "
-                    + "VALUES ('LOCAL','Local','LOCAL',?,true,true)", encode(local));
+            instances.insert(new StorageInstance("LOCAL", "Local", StorageType.LOCAL, encode(local), true, true, 1L));
         }
         var entries = new LinkedHashMap<String,Entry>();
         var defaults = new ArrayList<String>();
-        db.query("SELECT * FROM storage_instance ORDER BY storage_id", rs -> {
-            String id = rs.getString("storage_id");
-            var type = StorageType.valueOf(rs.getString("storage_type"));
-            var settings = decode(id, type, rs.getString("config_ciphertext"));
-            var input = new Input(id, rs.getString("name"), type, settings, rs.getLong("version"));
-            var client = rs.getBoolean("enabled") ? new ManagedStorage(factory.create(id, type, settings)) : null;
+        for (var row : instances.selectList(Wrappers.lambdaQuery(StorageInstance.class).orderByAsc(StorageInstance::getStorageId))) {
+            String id = row.getStorageId();
+            var type = row.getStorageType();
+            var settings = decode(id, type, row.getConfigCiphertext());
+            var input = new Input(id, row.getName(), type, settings, row.getVersion());
+            var client = row.getEnabled() ? new ManagedStorage(factory.create(id, type, settings)) : null;
             entries.put(id, new Entry(input, client));
-            if (rs.getBoolean("is_default")) defaults.add(id);
-        });
+            if (row.getIsDefault()) defaults.add(id);
+        }
         if (defaults.size() != 1 || entries.get(defaults.getFirst()).provider == null)
             throw new IllegalStateException("Exactly one enabled default storage required");
         publish(defaults.getFirst(), entries);
@@ -140,8 +139,17 @@ public final class StorageRegistry {
             throw ApiException.conflict("Instance exists or has changed. Refresh and retry");
         if (old == null && state.entries.keySet().stream().anyMatch(i.storageId::equalsIgnoreCase))
             throw ApiException.conflict("Storage ID already exists");
-        return new Input(i.storageId, i.name.strip(), i.type, i.config.merge(old == null ? null : old.input.config),
+        return new Input(i.storageId, i.name.strip(), i.type, i.config.merge(i.type, old == null ? null : old.input.config),
                 version + 1);
+    }
+
+    private void checkRemovedBuckets(Input old, Input next) {
+        var removed = new HashSet<>(old.config.buckets());
+        removed.removeAll(next.config.buckets());
+        if (removed.isEmpty()) return;
+        String used = instances.referencedBucket(old.storageId, removed);
+        if (used != null)
+            throw ApiException.conflict("Bucket " + used + " is referenced by files, upload sessions or applications");
     }
 
     void test(Input input) {
@@ -161,11 +169,12 @@ public final class StorageRegistry {
             String encrypted = encode(i);
             if (encrypted.length() > 60000) throw ApiException.invalid("Storage configuration too large");
             if (old == null) {
-                db.update("INSERT INTO storage_instance(storage_id,name,storage_type,config_ciphertext,enabled,is_default) "
-                        + "VALUES (?,?,?,?,true,false)", i.storageId, i.name, i.type.name(), encrypted);
+                instances.insert(new StorageInstance(i.storageId, i.name, i.type, encrypted, true, false, i.version));
             } else {
-                check(db.update("UPDATE storage_instance SET name=?,config_ciphertext=?,version=version+1 "
-                        + "WHERE storage_id=? AND version=?", i.name, encrypted, i.storageId, input.version));
+                tx.executeWithoutResult(status -> {
+                    checkRemovedBuckets(old.input, i);
+                    check(instances.configure(i.storageId, input.version, i.name, encrypted));
+                });
             }
             replace(i, enabled ? new ManagedStorage(client) : null);
             if (enabled) client = null;
@@ -194,8 +203,8 @@ public final class StorageRegistry {
             case "default" -> {
                 require(id);
                 tx.executeWithoutResult(status -> {
-                    db.update("UPDATE storage_instance SET is_default=false WHERE is_default=true");
-                    check(db.update("UPDATE storage_instance SET is_default=true WHERE storage_id=? AND enabled=true AND version=?", id, version));
+                    instances.clearDefault();
+                    check(instances.setDefault(id, version));
                 });
                 publish(id, entries);
             }
@@ -205,19 +214,16 @@ public final class StorageRegistry {
                 StorageProvider client = enable ? factory.create(id, i.type, i.config) : null;
                 try {
                     if (enable) factory.probe(client, i.config);
-                    check(db.update("UPDATE storage_instance SET enabled=?,version=version+1 WHERE storage_id=? AND version=?",
-                            enable, id, version));
+                    check(instances.setEnabled(id, version, enable));
                     replace(new Input(id, i.name, i.type, i.config, version + 1), enable ? new ManagedStorage(client) : null);
                     client = null;
                 } finally { if (client != null) client.close(); }
             }
             case "delete" -> {
                 if (id.equals("LOCAL") || entry.provider != null) throw ApiException.conflict("Disable a non-system instance first");
-                if (db.queryForObject("SELECT COUNT(*) FROM file_object WHERE storage_id=?", Long.class, id) > 0
-                        || db.queryForObject("SELECT COUNT(*) FROM upload_session WHERE storage_id=?", Long.class, id) > 0
-                        || db.queryForObject("SELECT COUNT(*) FROM app_storage WHERE storage_id=?", Long.class, id) > 0)
+                if (instances.referencedBucket(id, null) != null)
                     throw ApiException.conflict("Storage is referenced by files, upload sessions or applications");
-                check(db.update("DELETE FROM storage_instance WHERE storage_id=? AND version=?", id, version));
+                check(instances.deleteVersion(id, version));
                 entries.remove(id);
                 publish(state.primary, entries);
             }

@@ -4,7 +4,6 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.restfs.storage.*;
 import io.restfs.upload.UploadService;
 import lombok.RequiredArgsConstructor;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.*;
@@ -15,7 +14,7 @@ import java.util.concurrent.TimeUnit;
 @RequestMapping("/api/v1/admin")
 @RequiredArgsConstructor
 class ConsoleStats {
-    private final JdbcTemplate db;
+    private final ConsoleMapper queries;
     private final Buckets buckets;
     private final StorageRegistry storage;
     private final MeterRegistry meters;
@@ -37,23 +36,9 @@ class ConsoleStats {
     synchronized Map<String,Object> overview() {
         if (snapshot != null && refreshed.plusSeconds(60).isAfter(Instant.now())) return snapshot;
         var day = LocalDate.now(ZoneOffset.UTC);
-        var groups = db.queryForList("""
-                SELECT app_id,storage_id,bucket_name, COUNT(*) AS files, SUM(file_size) AS bytes,
-                    SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS today
-                FROM file_object WHERE status='READY' GROUP BY app_id,storage_id,bucket_name
-                """,day.atStartOfDay());
-        var daily = db.queryForList("""
-                SELECT CAST(created_at AS DATE) AS dt, COUNT(*) AS files, SUM(file_size) AS bytes
-                FROM file_object WHERE status='READY' AND created_at>=?
-                GROUP BY CAST(created_at AS DATE) ORDER BY dt
-                """,day.minusDays(29).atStartOfDay());
-        var kinds = db.queryForList("""
-                SELECT CASE WHEN content_type LIKE 'image/%' THEN 'image'
-                    WHEN content_type LIKE 'audio/%' THEN 'audio' WHEN content_type LIKE 'video/%' THEN 'video'
-                    WHEN content_type LIKE 'text/%' OR content_type LIKE 'application/pdf%' OR content_type LIKE 'application/vnd.%'
-                      OR content_type LIKE 'application/msword%' THEN 'document' ELSE 'other' END AS kind,
-                    COUNT(*) AS files, SUM(file_size) AS bytes FROM file_object WHERE status='READY' GROUP BY 1
-                """);
+        var groups = queries.groups(day.atStartOfDay());
+        var daily = queries.daily(day.minusDays(29).atStartOfDay());
+        var kinds = queries.kinds();
         refreshed = Instant.now();
         snapshot = Map.of("groups",groups,"daily",daily,"kinds",kinds,"refreshed",refreshed);
         return snapshot;

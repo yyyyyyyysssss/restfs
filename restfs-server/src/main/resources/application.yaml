@@ -65,6 +65,7 @@ management:
         restfs.thumbnail.generate: true
 
 restfs:
+  stream-timeout: ${RESTFS_STREAM_TIMEOUT:2h}
   storage:
     master-key: ${RESTFS_STORAGE_MASTER_KEY:${restfs.auth.master-key}}
     allowed-hosts: ${RESTFS_STORAGE_ALLOWED_HOSTS:}
@@ -78,6 +79,7 @@ restfs:
     admin-token: ${RESTFS_ADMIN_TOKEN:}
     master-key: ${RESTFS_MASTER_KEY:}
   upload:
+    staging-directory: ${RESTFS_STAGING_DIRECTORY:}
     expiration: 24h
     lease: 15m
     merge-workers: ${RESTFS_MERGE_WORKERS:4}
@@ -100,3 +102,8 @@ restfs:
     interval: 5m
     batch-size: 100
     retention: 7d
+
+mybatis-plus:
+  configuration:
+    # Keep nullable console projection keys (subject, checksum, external_path) in JSON.
+    call-setters-on-nulls: true

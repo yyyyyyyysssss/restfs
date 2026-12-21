@@ -16,7 +16,9 @@ import org.springframework.web.bind.annotation.*;
 import java.util.*;
 import io.restfs.file.FileVisibility;
 import io.restfs.support.SecureRandomUtils;
-import org.springframework.jdbc.core.JdbcTemplate;
+import io.restfs.upload.UploadSession;
+import io.restfs.upload.UploadSessionMapper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import org.apache.commons.codec.digest.DigestUtils;
 import java.time.Instant;
 import java.util.stream.Collectors;
@@ -28,7 +30,9 @@ import static io.restfs.auth.AppRegistry.Permission.*;
 class AppAdminController {
     static final String PATH = "/api/v1/admin/apps";
     private final AppRegistry apps;
-    private final JdbcTemplate db;
+    private final AppMapper records;
+    private final AppStorageMapper bindings;
+    private final UploadSessionMapper sessions;
     private final org.springframework.transaction.support.TransactionTemplate tx;
     private final StorageRegistry storage;
 
@@ -79,11 +83,10 @@ class AppAdminController {
         var selected = locations;
         if (id != null) {
             tx.executeWithoutResult(transaction -> {
-                if (db.update("""
-                        UPDATE app SET app_name=?,permissions=?,default_visibility=?,max_size=?,status=?
-                        WHERE app_id=?
-                        """, input.appName().strip(), permissions.stream().map(Enum::name).sorted().collect(Collectors.joining(",")),
-                        visibility.name(), maxSize, status.name(), id) == 0) throw ApiException.missing("App");
+                var update = new App(id, input.appName().strip(), null,
+                        permissions.stream().map(Enum::name).sorted().collect(Collectors.joining(",")),
+                        visibility, maxSize, status);
+                if (records.updateById(update) == 0) throw ApiException.missing("App");
                 apps.replaceLocations(id, selected);
             });
             apps.invalidate(id);
@@ -99,16 +102,11 @@ class AppAdminController {
     @GetMapping(PATH)
     List<Listing> list() {
         var locations = new HashMap<String, List<Location>>();
-        db.query("SELECT app_id,storage_id,bucket_name,display_name FROM app_storage ORDER BY sort_order", rs -> {
-            locations.computeIfAbsent(rs.getString(1), key -> new ArrayList<>())
-                    .add(new Location(rs.getString(2), rs.getString(3), rs.getString(4)));
-        });
-        return db.query("""
-                SELECT app_id, app_name, status, permissions, default_visibility, max_size
-                FROM app ORDER BY created_at, app_id
-                """, (rs, i) -> new Listing(rs.getString(1),rs.getString(2),rs.getString(3),
-                List.of(rs.getString(4).split(",")),locations.getOrDefault(rs.getString(1), List.of()),
-                rs.getString(5),rs.getLong(6)));
+        for (var binding : bindings.listForConsole())
+            locations.computeIfAbsent(binding.appId(), key -> new ArrayList<>()).add(binding.location());
+        return records.listForConsole().stream().map(row -> new Listing(row.getAppId(), row.getAppName(),
+                row.getStatus().name(), List.of(row.getPermissions().split(",")),
+                locations.getOrDefault(row.getAppId(), List.of()), row.getDefaultVisibility().name(), row.getMaxSize())).toList();
     }
 
     @GetMapping(PATH + "/{id}")
@@ -147,10 +145,11 @@ class AppAdminController {
         claims.put("maxSize", Math.max(1,request.size()));
         if (request.uploadId() != null) {
             var hash = DigestUtils.sha256Hex("grant " + id + ":" + grantId);
-            if (request.mode() != Access.Mode.MULTIPART || db.queryForObject("""
-                    SELECT COUNT(*) FROM upload_session WHERE upload_id=? AND app_id=? AND subject='console'
-                    AND request_key=? AND storage_id=? AND bucket_name=? AND total_size=? AND visibility=?
-                    """, Integer.class, request.uploadId(),id,hash,type,bucket,request.size(),visibility.name()) != 1)
+            if (request.mode() != Access.Mode.MULTIPART || !sessions.exists(Wrappers.lambdaQuery(UploadSession.class)
+                    .eq(UploadSession::getUploadId, request.uploadId()).eq(UploadSession::getAppId, id)
+                    .eq(UploadSession::getSubject, "console").eq(UploadSession::getRequestKey, hash)
+                    .eq(UploadSession::getStorageId, type).eq(UploadSession::getBucketName, bucket)
+                    .eq(UploadSession::getTotalSize, request.size()).eq(UploadSession::getVisibility, visibility)))
                 throw Access.denied();
             claims.put("uploadId",request.uploadId());
         }

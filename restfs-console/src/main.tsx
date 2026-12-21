@@ -211,7 +211,7 @@ function Workspace() {
     if (app && !current) prefs.setState({ app: apps.find(a => a.status === 'ACTIVE')?.appId || '' })
     for (const a of apps) void restore(a.appId)
   }, [apps])
-  useEffect(() => { choose('') }, [app])
+  useEffect(() => { choose('') }, [app, locations[0]?.storageId, locations[0]?.bucket])
   useLayoutEffect(() => {
     const route = window.location.hash
     const blocked = () => route !== window.location.hash || !!document.querySelector('dialog[open], .ant-modal-wrap:not([style*="display: none"]), .ant-drawer-open')
@@ -338,11 +338,17 @@ function Workspace() {
           {managed && current ? locations.length > 1 ?
             <Select variant="borderless" aria-label={tr('上传位置','Upload to')} value={keyOf(dest)}
               popupMatchSelectWidth={250} onChange={choose} options={locations.map((l,i) => ({
-                value:keyOf(l), label:l.name + (i === 0 ? tr(' · 默认',' · Default') : ''),
+                value:keyOf(l), label:l.name + (i === 0 ? tr(' · 应用默认',' · App default') : ''),
                 disabled:!config.instanceBuckets[l.storageId]?.includes(l.bucket)
               }))}/> : <b className="ellipsis" title={dest && keyOf(dest)}>{dest?.name}</b>
             : <b>{managed ? tr('全部应用','All apps') : nav.find(([route]) => route === location.pathname)?.[1]}</b>}
           {managed && current && !enabled && <small className="danger">{tr('不可用','Unavailable')}</small>}
+          {location.pathname === '/' && current && (locations[0]?.storageId !== config.defaultStorageId ||
+            locations[0]?.bucket !== config.defaultBucket) &&
+            <Button size="small" type="link" title={config.defaultStorageId + ' / ' + config.defaultBucket}
+              onClick={() => navigate('/apps', {state:{useSystemDefault:current.appId}})}>
+              {tr('使用系统默认','Use system default')}
+            </Button>}
           {managed && current?.defaultVisibility === 'PUBLIC' && <small>{tr('公开','Public')}</small>}
           <div className="grow" />
           {location.pathname === '/transfers' && target &&

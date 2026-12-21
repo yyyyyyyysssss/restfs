@@ -15,6 +15,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.MediaType;
 import org.springframework.http.MediaTypeFactory;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -55,7 +56,7 @@ class StorageExplorer {
         var items = page.items().stream().map(item -> {
             if (item.directory()) return new Entry(item.name(), true, 0, item.name(), null, null, false, item.modifiedAt());
             String relative = path.isEmpty() ? item.name() : path + "/" + item.name();
-            return entry(storage, bucket, relative, item.name(), item.size(), item.modifiedAt(), managed.get(item.name()));
+            return entry(storage, bucket, relative, item.name(), item.size(), item.modifiedAt(), managed.get(item.name()), null);
         }).toList();
         var actions = EnumSet.allOf(StorageBrowser.Action.class);
         if (storage.type() == StorageType.S3) actions.remove(StorageBrowser.Action.RENAME);
@@ -97,20 +98,38 @@ class StorageExplorer {
                 .notIn(UploadSession::getStatus, UploadStatus.COMPLETED, UploadStatus.ABORTED, UploadStatus.EXPIRED));
     }
 
-    private Entry entry(StorageProvider storage, String bucket, String path, String name, long size, Long modifiedAt, FileObject saved) {
+    private Entry entry(StorageProvider storage, String bucket, String path, String name, long size, Long modifiedAt,
+                        FileObject saved, StorageProvider.Metadata meta) {
         boolean owned = saved != null && managedPath(storage, bucket, path, name);
         if (!owned || saved.getStatus() != FileStatus.READY) saved = null;
         String filename = saved == null ? name : saved.getOriginalName();
         String type = saved == null ? null : saved.getContentType();
-        if (type == null || type.equalsIgnoreCase("application/octet-stream")) {
+        if (type == null || type.isBlank() || type.split(";", 2)[0].strip().equalsIgnoreCase("application/octet-stream")) {
             type = MediaTypeFactory.getMediaType(filename).map(Object::toString).orElse("application/octet-stream");
-            if (type.equals("application/octet-stream") && storage.type() == StorageType.LOCAL && size > 0)
-                type = localType(storage, new ObjectKey(bucket, name, path), size);
+            if (type.equals("application/octet-stream") && (storage.type() == StorageType.LOCAL || storage.type() == StorageType.S3))
+                type = probeType(storage, new ObjectKey(bucket, name, path), size, meta);
         }
         return new Entry(name, false, size, filename, type, saved == null ? null : saved.getFileId(), owned || ObjectKey.thumbnail(name), modifiedAt);
     }
 
-    private String localType(StorageProvider storage, ObjectKey key, long size) {
+    private String probeType(StorageProvider storage, ObjectKey key, long size, StorageProvider.Metadata meta) {
+        // ListObjectsV2 omits Content-Type. Only HEAD unresolved keys and reuse describe's HEAD.
+        if (storage.type() == StorageType.S3) {
+            try {
+                if (meta == null) meta = storage.stat(key).orElse(null);
+                if (meta == null) return "application/octet-stream";
+                if (meta.contentType() != null && !meta.contentType().isBlank()) {
+                    var type = MediaType.parseMediaType(meta.contentType());
+                    if (type.isConcrete() && !MediaType.APPLICATION_OCTET_STREAM.includes(type))
+                        return type.toString();
+                }
+            } catch (StorageException unavailable) {
+                return "application/octet-stream";
+            } catch (IllegalArgumentException invalidType) {
+                // Malformed object metadata. Try the file signature instead.
+            }
+        }
+        if (size == 0) return "application/octet-stream";
         try (var in = storage.open(key, 0, Math.min(32, size))) {
             byte[] header = in.readNBytes(32);
             String signature = new String(header, StandardCharsets.ISO_8859_1);
@@ -149,7 +168,7 @@ class StorageExplorer {
         var meta = registry.require(id).stat(new ObjectKey(bucket, key, path))
                 .orElseThrow(() -> ApiException.missing("Object"));
         var info = entry(registry.require(id), bucket, path, name, meta.size(), null,
-                metadata(id, bucket, List.of(name)).get(name));
+                metadata(id, bucket, List.of(name)).get(name), meta);
         var file = new FileObject();
         file.setStorageId(id);
         file.setBucketName(bucket);

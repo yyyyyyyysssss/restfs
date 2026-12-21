@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Alert, App, Button, Drawer, Dropdown, Empty, Select, Spin, type MenuProps } from 'antd'
+import { Alert, App, Button, Dropdown, Empty, Select, Spin, type MenuProps } from 'antd'
 import { ArrowUp, AudioLines, ChevronRight, Download, FileText, Folder, HardDrive, Play, RefreshCw, Trash2, Upload, FolderPlus, FolderUp, Ellipsis, Pencil, Info, LayoutGrid, Columns3, List, ArrowDownUp, Check } from 'lucide-react'
 import { api, bytes, invalidate, tr, useApi, type Application, type Config } from './api'
+import { SidePanel, Group, FileSummary, Properties } from './SidePanel'
 import { DetailButton, isMedia, MediaViewer } from './MediaViewer'
 
 type Entry = { name: string; filename: string; directory: boolean; size: number; contentType: string; fileId?: string; reserved: boolean; modifiedAt?: number }
@@ -335,31 +336,33 @@ function Directory({ id, bucket, path, apps, enter, upload }: {
     </>}
     {media && <MediaViewer items={files.filter(i => isMedia(i.contentType))} selected={media}
       describe={i => ({ filename:i.filename, type:i.contentType, url:url(i) })} {...{select,details,download}}/>}
-    <Drawer title={tr('文件详情','File details')} open={!!detail} onClose={() => details(undefined)} size={460} destroyOnHidden>
+    <SidePanel icon={FileText} title={tr('文件详情','File details')} open={!!detail} onClose={() => details(undefined)} destroyOnHidden
+      footer={detail && <>
+        {(detail.fileId || !detail.reserved) &&
+          <Button danger type="text" icon={<Trash2 size={16}/>} onClick={() => remove(detail)}>{tr('删除','Delete')}</Button>}
+        <span className="grow"/>
+        {isMedia(detail.contentType) && <Button icon={<Play size={15}/>} onClick={() => { select(detail); details(undefined) }}>{tr('预览','Preview')}</Button>}
+        {['application/pdf','text/plain'].includes(detail.contentType) && <Button href={url(detail)} target="_blank">{tr('预览','Preview')}</Button>}
+        <Button type="primary" onClick={() => download(detail)} icon={<Download size={16}/>}>{tr('下载','Download')}</Button>
+      </>}>
       {detail && <>
-        <h2 style={{overflowWrap:'anywhere'}}>{detail.filename}</h2>
-        <div className="line wrap">
-          {isMedia(detail.contentType) && <Button type="primary" onClick={() => { select(detail); details(undefined) }}>{tr('打开预览','Preview')}</Button>}
-          {['application/pdf','text/plain'].includes(detail.contentType) && <Button href={url(detail)} target="_blank">{tr('预览','Preview')}</Button>}
-          <Button onClick={() => download(detail)} icon={<Download size={16}/>}>{tr('下载','Download')}</Button>
-          {(detail.fileId || !detail.reserved) &&
-            <Button danger icon={<Trash2 size={16}/>} onClick={() => remove(detail)}>{tr('删除文件','Delete file')}</Button>}
-        </div>
-        <dl>
-          <div><dt>{tr('存储实例','Storage')}</dt><dd>{id}</dd></div>
-          <div><dt>Bucket</dt><dd>{bucket}</dd></div>
-          <div><dt>{tr('实际路径','Path')}</dt><dd>{full(detail)}</dd></div>
-          <div><dt>{tr('大小','Size')}</dt><dd>{bytes(detail.size)}</dd></div>
-          <div><dt>{tr('类型','Type')}</dt><dd>{detail.contentType}</dd></div>
-          {detail.fileId && <div><dt>File ID</dt><dd>{detail.fileId}</dd></div>}
-        </dl>
-        {!detail.fileId && !detail.reserved && <div className="line wrap">
-          <Select style={{ minWidth:180 }} value={target?.appId} onChange={selectApp}
-            placeholder={tr('暂无可导入的应用','No eligible app')}
-            options={targets.map(a => ({ value:a.appId, label:a.appName }))}/>
-          <Button disabled={!target} onClick={() => link(detail)}>{tr('引用导入','Import')}</Button>
-        </div>}
+        <FileSummary name={detail.filename} type={detail.contentType} size={detail.size}/>
+        <Group title={tr('存储位置','Storage location')}>
+          <Properties rows={{[tr('存储实例','Storage')]:id, Bucket:bucket}}/>
+          <Properties technical rows={{
+            [tr('实际路径','Path')]:full(detail),
+            ...(detail.fileId ? {'File ID':detail.fileId} : {}),
+          }}/>
+        </Group>
+        {!detail.fileId && !detail.reserved && <Group title={tr('引用导入','Import by reference')}>
+          <div className="line">
+            <Select className="grow" value={target?.appId} onChange={selectApp}
+              placeholder={tr('暂无可导入的应用','No eligible app')}
+              options={targets.map(a => ({ value:a.appId, label:a.appName }))}/>
+            <Button disabled={!target} onClick={() => link(detail)}>{tr('导入','Import')}</Button>
+          </div>
+        </Group>}
       </>}
-    </Drawer>
+    </SidePanel>
   </>
 }

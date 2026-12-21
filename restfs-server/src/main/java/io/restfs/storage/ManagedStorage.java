@@ -89,9 +89,9 @@ final class ManagedStorage implements StorageProvider {
         try { return delegate.writePart(key, uploadId, number, data, size); } finally { release(); }
     }
 
-    @Override public Optional<String> complete(ObjectKey key, String uploadId, List<Part> parts) {
+    @Override public Optional<String> complete(ObjectKey key, String uploadId, List<Part> parts, String contentType) {
         acquire();
-        try { return delegate.complete(key, uploadId, parts); } finally { release(); }
+        try { return delegate.complete(key, uploadId, parts, contentType); } finally { release(); }
     }
 
     @Override public void afterComplete(ObjectKey key, String uploadId) {

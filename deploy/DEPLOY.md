@@ -32,7 +32,7 @@ if [ ! -e .env ]; then
 fi
 ```
 
-默认启动内嵌 Console 的 RestFS 和 MySQL 8.4，首次启动创建 LOCAL 存储实例。Docker 卷 objects 保存本地对象和 WebDAV 分片，mysql 保存数据库。
+默认启动内嵌 Console 的 RestFS 和 MySQL 8.4，首次启动创建 LOCAL 存储实例。Docker 卷 objects 保存本地对象和 SFTP、WebDAV 暂存分片，mysql 保存数据库。
 
 ```sh
 docker compose up -d --build
@@ -55,4 +55,10 @@ docker compose logs -f restfs
 
 本项目仅提供当前完整表结构，不提供旧库升级脚本。请使用空库部署，避免将服务指向旧版数据库。
 
-当前运行模式为单个 RestFS Server，动态配置在当前进程内即时生效。WebDAV 分片暂存需要预留磁盘空间。
+## 分片暂存
+
+S3 使用原生分片上传。LOCAL 在目标文件系统内合并。SFTP 和 WebDAV 在文件系统中暂存分片，收齐后按顺序读出，流式上传到目标端。按所有未完成任务的总大小预留空间，并为重试和临时文件留出余量。
+
+单实例默认使用 `RESTFS_ROOT` 下的 `.staging/<存储ID>` 和 `.dav/<存储ID>`，分别用于 SFTP 和 WebDAV。也可设置 `RESTFS_STAGING_DIRECTORY=/mnt/restfs-parts`，此时使用该目录下的 `SFTP/<存储ID>` 和 `WEBDAV/<存储ID>`。自定义目录需要另行挂载持久卷。变更目录前先完成或取消在途任务，或停机迁移分片并保留目录结构。
+
+多 Pod 需使用同一数据库，所有实例将同一个支持原子重命名的可读写共享卷（如 RWX PVC）挂载到相同的暂存路径。使用 LOCAL 时还要共享对象目录。动态存储配置只在当前进程内即时生效，修改后需同步其他实例。升级时避免新旧版本同时处理分片。已有 SFTP 任务仍从远端读取原有分片。

@@ -3,22 +3,30 @@ package io.restfs.storage;
 import io.restfs.api.ApiException;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import software.amazon.awssdk.core.ResponseInputStream;
+import software.amazon.awssdk.core.exception.SdkClientException;
 import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.http.ContentStreamProvider;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.CompletedPart;
+import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 import software.amazon.awssdk.services.s3.model.ObjectIdentifier;
 import software.amazon.awssdk.services.s3.model.NoSuchUploadException;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 
+import java.io.EOFException;
+import java.io.IOException;
 import java.io.InputStream;
+import java.net.SocketException;
 import java.util.List;
 import java.util.Set;
 import java.util.Optional;
 import java.util.function.Supplier;
 
 @RequiredArgsConstructor
+@Slf4j
 public class S3StorageProvider implements StorageProvider {
     private final S3Client client;
 
@@ -76,10 +84,14 @@ public class S3StorageProvider implements StorageProvider {
     }
 
     private <T> T call(Supplier<T> action) {
+        return call("S3 operation", action);
+    }
+
+    private <T> T call(String operation, Supplier<T> action) {
         try {
             return action.get();
         } catch (SdkException ex) {
-            throw new StorageException(ex);
+            throw new StorageException(operation, ex);
         }
     }
 
@@ -123,7 +135,7 @@ public class S3StorageProvider implements StorageProvider {
     }
 
     @Override
-    public Optional<String> complete(ObjectKey key, String uploadId, List<Part> parts) {
+    public Optional<String> complete(ObjectKey key, String uploadId, List<Part> parts, String contentType) {
         var ordered = parts.stream().map(p -> CompletedPart.builder()
                 .partNumber(p.number()).eTag(p.etag()).build()).toList();
         call(() -> client.completeMultipartUpload(b -> b.bucket(key.bucket()).key(key.key())
@@ -145,10 +157,10 @@ public class S3StorageProvider implements StorageProvider {
 
     @Override
     public Optional<Metadata> stat(ObjectKey key) {
-        return call(() -> {
+        return call("HeadObject", () -> {
             try {
                 var response = client.headObject(b -> b.bucket(key.bucket()).key(key.readKey()));
-                return Optional.of(new Metadata(response.eTag().replace("\"", ""), response.contentLength()));
+                return Optional.of(new Metadata(response.eTag().replace("\"", ""), response.contentLength(), response.contentType()));
             } catch (S3Exception ex) {
                 if (ex.statusCode() == 404) return Optional.empty();
                 throw ex;
@@ -157,10 +169,100 @@ public class S3StorageProvider implements StorageProvider {
     }
 
     @Override
+    public InputStream openSequential(ObjectKey key, long size) {
+        if (size == 0) return InputStream.nullInputStream();
+        var response = getObject(key);
+        return new RangeInputStream(response, size) {
+            @Override protected void closeSource(boolean complete) throws IOException {
+                if (complete) response.close();
+                else response.abort();
+            }
+        };
+    }
+
+    private ResponseInputStream<GetObjectResponse> getObject(ObjectKey key) {
+        return call("GetObject without Range", () -> client.getObject(b -> b.bucket(key.bucket()).key(key.readKey())));
+    }
+
+    private ResponseInputStream<GetObjectResponse> getRange(ObjectKey key, long start, long length, String etag) {
+        String range = "bytes=" + start + "-" + Math.addExact(start, length - 1);
+        var stream = call("GetObject " + range, () -> client.getObject(b -> b.bucket(key.bucket())
+                .key(key.readKey()).range(range).ifMatch(etag)));
+        var meta = stream.response();
+        // A proxy returning the entire object for a seek would otherwise silently serve byte zero.
+        if ((meta.contentRange() != null && !RangeInputStream.matches(meta.contentRange(), start, start + length - 1))
+                || (meta.contentRange() == null && start != 0)
+                || (meta.contentLength() != null && meta.contentLength() != length)) {
+            stream.abort();
+            throw new StorageException("Unexpected S3 response for " + range);
+        }
+        return stream;
+    }
+
+    @Override
     public InputStream open(ObjectKey key, long offset, long length) {
+        long end = RangeInputStream.endExclusive(offset, length);
         if (length == 0) return InputStream.nullInputStream();
-        String range = "bytes=" + offset + "-" + Math.addExact(offset, length - 1);
-        return call(() -> client.getObject(b -> b.bucket(key.bucket()).key(key.readKey()).range(range)));
+        // Browsers often request bytes=0- and then seek after reading just the MP4 header.
+        return new InputStream() {
+            private static final int INITIAL_WINDOW = 4 * 1024 * 1024;
+            private static final int CONTINUATION_WINDOW = 32 * 1024 * 1024;
+            private final byte[] single = new byte[1];
+            private long position = offset;
+            private long limit = offset + Math.min(length, INITIAL_WINDOW);
+            private boolean fullResponse;
+            private ResponseInputStream<GetObjectResponse> current = firstRequest();
+            private final String etag = current.response().eTag();
+            private boolean closed;
+
+            private ResponseInputStream<GetObjectResponse> firstRequest() {
+                try {
+                    return getRange(key, offset, limit - offset, null);
+                } catch (StorageException failure) {
+                    // Never discard a potentially large prefix to emulate a nonzero seek.
+                    if (offset != 0 || !(failure.getCause() instanceof SdkClientException sdk)
+                            || !(sdk.getCause() instanceof SocketException socket)
+                            || !"Connection reset".equalsIgnoreCase(socket.getMessage())) throw failure;
+                    log.warn("S3 GetObject bytes=0-{} reset after {} attempts, trying GET without Range",
+                            limit - 1, sdk.numAttempts());
+                    var response = getObject(key);
+                    fullResponse = true;
+                    limit = end;
+                    return response;
+                }
+            }
+
+            @Override public int read() throws IOException {
+                return read(single, 0, 1) < 0 ? -1 : single[0] & 255;
+            }
+
+            @Override public int read(byte[] bytes, int off, int len) throws IOException {
+                java.util.Objects.checkFromIndexSize(off, len, bytes.length);
+                if (closed) throw new IOException("Stream closed");
+                if (len == 0) return 0;
+                if (position == end) return -1;
+                if (position == limit) {
+                    current.close();
+                    // Pin subsequent requests to the same version.
+                    if (etag == null || etag.isBlank()) throw new IOException("Missing S3 ETag");
+                    long next = Math.min(end - position, CONTINUATION_WINDOW);
+                    current = getRange(key, position, next, etag);
+                    limit += next;
+                }
+                int count = current.read(bytes, off, (int) Math.min(len, limit - position));
+                if (count < 0) throw new EOFException("Incomplete S3 range at byte " + position);
+                position += count;
+                return count;
+            }
+
+            @Override public void close() throws IOException {
+                if (closed) return;
+                closed = true;
+                if (position < limit || (fullResponse && !Long.valueOf(position).equals(current.response().contentLength())))
+                    current.abort();
+                else current.close();
+            }
+        };
     }
 
     @Override

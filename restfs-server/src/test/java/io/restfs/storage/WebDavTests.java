@@ -133,10 +133,9 @@ class WebDavTests {
             }
             var key = new ObjectKey("docs", "a".repeat(32));
             String id = dav.initiate(key, "text/plain");
-            for (int n : List.of(2,1)) {
-                dav.writePart(key,id,n,() -> new ByteArrayInputStream(("p" + n).getBytes(UTF_8)),2);
-            }
-            dav.complete(key,id,List.of(new StorageProvider.Part(1,"1",2),new StorageProvider.Part(2,"2",2)));
+            var second = dav.writePart(key,id,2,() -> new ByteArrayInputStream("p2".getBytes(UTF_8)),2);
+            var first = dav.writePart(key,id,1,() -> new ByteArrayInputStream("p1".getBytes(UTF_8)),2);
+            dav.complete(key,id,List.of(new StorageProvider.Part(1,first,2),new StorageProvider.Part(2,second,2)), "text/plain");
             dav.afterComplete(key,id);
             assertEquals("p1p2",new String(data.get("/dav/docs/"+key.key()),UTF_8));
             dav.delete(key);

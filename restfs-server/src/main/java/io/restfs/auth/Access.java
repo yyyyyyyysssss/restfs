@@ -22,7 +22,7 @@ public final class Access {
     private static final Access INTERNAL = new Access(null, null);
     static final Access ADMIN = new Access(null, null);
     static final Access GUEST = new Access(null, null);
-    private final AppRegistry.App app;
+    private final AppRegistry.Principal app;
     private final Grant grant;
     private String downloadId;
     private String downloadScope;
@@ -45,7 +45,7 @@ public final class Access {
         if (grant != null && (grant.mode() != mode || create && grant.uploadId() != null)) throw denied();
     }
 
-    Access(AppRegistry.App app, Grant grant) {
+    Access(AppRegistry.Principal app, Grant grant) {
         this.app = app;
         this.grant = grant;
     }
