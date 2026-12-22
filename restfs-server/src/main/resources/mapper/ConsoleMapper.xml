@@ -66,6 +66,11 @@
             SUM(CASE WHEN created_at>=#{since} THEN 1 ELSE 0 END) AS today
         FROM file_object WHERE status='READY' GROUP BY app_id,storage_id,bucket_name
     </select>
+    <select id="daily" databaseId="sqlite" resultType="map">
+        SELECT date(created_at) AS dt, COUNT(*) AS files, SUM(file_size) AS bytes
+        FROM file_object WHERE status='READY' AND created_at>=#{since}
+        GROUP BY date(created_at) ORDER BY dt
+    </select>
     <select id="daily" resultType="map">
         SELECT CAST(created_at AS DATE) AS dt, COUNT(*) AS files, SUM(file_size) AS bytes
         FROM file_object WHERE status='READY' AND created_at>=#{since}

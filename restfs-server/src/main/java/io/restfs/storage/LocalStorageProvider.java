@@ -13,7 +13,12 @@ import java.util.function.Supplier;
 public class LocalStorageProvider implements StorageProvider {
     private final Path root;
 
-    public LocalStorageProvider(String root) {
+    private final Map<String, String> folders;
+
+    public LocalStorageProvider(String root) { this(root, Map.of()); }
+
+    LocalStorageProvider(String root, Map<String, String> folders) {
+        this.folders = folders;
         this.root = Path.of(root).toAbsolutePath().normalize();
     }
 
@@ -42,7 +47,7 @@ public class LocalStorageProvider implements StorageProvider {
     }
 
     private Path external(String bucket, String path) {
-        Path dir = root.resolve(bucket);
+        Path dir = root.resolve(folders.getOrDefault(bucket, bucket));
         if (Files.isSymbolicLink(dir)) throw new StorageException("Invalid bucket");
         if (!path.isEmpty()) {
             StorageBrowser.validate(path);
@@ -71,7 +76,7 @@ public class LocalStorageProvider implements StorageProvider {
         catch (IOException ex) { throw new StorageException(ex); }
     }
 
-    @Override public Page browse(String bucket, String path, String cursor) {
+    @Override public void scan(String bucket, String path, java.util.function.Consumer<Item> accept) {
         try (var entries = Files.list(external(bucket, path))) {
             var items = entries.filter(e -> !Files.isSymbolicLink(e)).map(e -> {
                 try {
@@ -79,8 +84,8 @@ public class LocalStorageProvider implements StorageProvider {
                     return new Item(e.getFileName().toString(), dir, dir ? 0 : Files.size(e), Files.getLastModifiedTime(e, LinkOption.NOFOLLOW_LINKS).toMillis());
                 } catch (IOException ex) { throw new StorageException(ex); }
             });
-            return StorageBrowser.page(items::iterator, cursor);
-        } catch (NoSuchFileException e) { return new Page(List.of(), null); }
+            items.forEach(accept);
+        } catch (NoSuchFileException ignored) { }
         catch (IOException e) { throw new StorageException(e); }
     }
 
@@ -91,7 +96,7 @@ public class LocalStorageProvider implements StorageProvider {
             return file;
         }
         String key = object.safeFilename();
-        Path bucket = root.resolve(object.bucket());
+        Path bucket = root.resolve(folders.getOrDefault(object.bucket(), object.bucket()));
         Path first = bucket.resolve(key.substring(0, 2));
         Path second = first.resolve(key.substring(2, 4));
         Path file = second.resolve(key);

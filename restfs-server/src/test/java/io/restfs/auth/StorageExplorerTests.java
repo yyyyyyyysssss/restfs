@@ -22,7 +22,7 @@ class StorageExplorerTests {
         var explorer = new StorageExplorer(registry, null, null, null, null, access);
         when(registry.require("s3")).thenReturn(storage);
         when(storage.type()).thenReturn(StorageType.S3);
-        when(storage.browse("media", "folder", null)).thenReturn(new StorageBrowser.Page(List.of(
+        when(storage.browse("media", "folder", null, 100, false)).thenReturn(new StorageBrowser.Page(List.of(
                 new StorageBrowser.Item("hidden", false, 100),
                 new StorageBrowser.Item("clip", false, 100),
                 new StorageBrowser.Item("photo", false, 100),
@@ -39,7 +39,7 @@ class StorageExplorerTests {
         when(storage.open(new ObjectKey("media", "photo", "folder/photo"), 0, 32))
                 .thenReturn(new ByteArrayInputStream(new byte[]{-1, -40, -1}));
 
-        var page = explorer.list("s3", "media", "folder", null);
+        var page = explorer.list("s3", "media", "folder", null, 100, false);
         assertEquals(List.of("application/octet-stream", "video/mp4", "image/jpeg", "image/png"),
                 page.items().stream().map(StorageExplorer.Entry::contentType).toList());
         verify(storage, times(3)).stat(any());

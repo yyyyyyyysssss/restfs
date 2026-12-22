@@ -31,6 +31,7 @@ public class FileService {
     private final TransactionTemplate tx;
     private final StorageRegistry registry;
     private final Buckets buckets;
+    private final ChecksumWorker checksums;
 
     @Value("${file.access-url}")
     private String publicUrl;
@@ -49,7 +50,12 @@ public class FileService {
     }
 
     public FileObject getByObjectId(Long objectId) {
-        return requireReady(objectId == null ? null : files.selectById(objectId));
+        return findReadyByObjectId(objectId).orElseThrow(() -> ApiException.missing("File"));
+    }
+
+    public Optional<FileObject> findReadyByObjectId(Long objectId) {
+        return Optional.ofNullable(objectId).map(files::selectById)
+                .filter(file -> file.getStatus() == FileStatus.READY).map(this::requireReady);
     }
 
     private FileObject requireReady(FileObject file) {
@@ -180,6 +186,7 @@ public class FileService {
         files.update(Wrappers.lambdaUpdate(FileObject.class).eq(FileObject::getId, file.getId())
                 .eq(FileObject::getStatus, FileStatus.READY).set(FileObject::getStatus, FileStatus.DELETING)
                 .set(FileObject::getUpdatedAt, LocalDateTime.now(ZoneOffset.UTC)));
+        checksums.cancel(id);
         if (file.getExternalPath() != null) {
             files.deleteById(file.getId());
             return;

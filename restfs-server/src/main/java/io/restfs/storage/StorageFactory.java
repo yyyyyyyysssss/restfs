@@ -35,12 +35,37 @@ final class StorageFactory {
 
     record Settings(List<String> buckets, String endpoint, String region, Boolean pathStyle,
                     Boolean useProxy, String accessKey, String secretKey, String sessionToken,
-                    String host, Integer port, String username, String password, String fingerprint, String root) {
+                    String host, Integer port, String username, String password, String fingerprint, String root,
+                    Map<String, String> folders) {
+        Settings {
+            folders = folders == null ? Map.of() : Map.copyOf(folders);
+        }
+
+        String folder(String bucket) { return folders.getOrDefault(bucket, bucket); }
+
+        void validateFolders(String id, StorageType type) {
+            if (folders.isEmpty()) return;
+            if ((type != StorageType.LOCAL && type != StorageType.SFTP) || !buckets.containsAll(folders.keySet()))
+                throw ApiException.invalid("Invalid storage folder mapping");
+            var names = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+            for (String bucket : buckets) {
+                String name = folder(bucket);
+                if (name.isEmpty()) {
+                    // The built-in local root also holds other instances and staging data.
+                    if (buckets.size() != 1 || type == StorageType.LOCAL && id.equals("LOCAL"))
+                        throw ApiException.invalid("Root must be an isolated storage space");
+                } else if (name.length() > 255 || name.startsWith(".") || !StorageBrowser.valid(name)
+                        || name.matches(".*[<>\"|?*].*") || !names.add(name)) {
+                    throw ApiException.invalid("Invalid or duplicate directory name");
+                }
+            }
+        }
+
         @Override public String toString() { return "Storage settings [redacted]"; }
 
         Settings masked() {
             return new Settings(buckets, endpoint, region, pathStyle, useProxy, null, null, null,
-                    host, port, username, null, fingerprint, root);
+                    host, port, username, null, fingerprint, root, folders);
         }
 
         Settings merge(StorageType type, Settings previous) {
@@ -57,7 +82,7 @@ final class StorageFactory {
             return new Settings(buckets, endpoint, region, pathStyle, useProxy,
                     blank(accessKey) ? previous.accessKey : accessKey, blank(secretKey) ? previous.secretKey : secretKey,
                     blank(sessionToken) ? previous.sessionToken : sessionToken, host, port, username,
-                    blank(password) ? previous.password : password, fingerprint, root);
+                    blank(password) ? previous.password : password, fingerprint, root, folders);
         }
     }
 
@@ -83,6 +108,7 @@ final class StorageFactory {
             if (s == null || s.buckets == null || s.buckets.isEmpty() || s.buckets.size() > 32)
                 throw ApiException.invalid("Specify 1 to 32 buckets");
             s.buckets.forEach(ObjectKey::validateBucket);
+            s.validateFolders(id, type);
             if (new HashSet<>(s.buckets).size() != s.buckets.size())
                 throw ApiException.invalid("Duplicate bucket");
             if (type == StorageType.S3 || type == StorageType.WEBDAV) {
@@ -98,7 +124,7 @@ final class StorageFactory {
                     Path dir = id.equals("LOCAL") ? base : base.resolve(".instances").resolve(id);
                     if (Files.isSymbolicLink(dir) || Files.isSymbolicLink(base.resolve(".instances")))
                         throw ApiException.invalid("Invalid local storage path");
-                    yield new LocalStorageProvider(dir.toString());
+                    yield new LocalStorageProvider(dir.toString(), s.folders);
                 }
                 case S3 -> {
                     if (blank(s.accessKey) || blank(s.secretKey)) throw ApiException.invalid("S3 credentials required");
@@ -117,7 +143,7 @@ final class StorageFactory {
                     if (blank(s.username) || blank(s.password) || blank(s.root) || blank(s.fingerprint))
                         throw ApiException.invalid("SFTP credentials, fingerprint and root required");
                     yield new SftpStorageProvider(s.host, s.port == null ? 22 : s.port, s.username, s.password,
-                            s.fingerprint, s.root, 16, 8, 0, staging(type, id));
+                            s.fingerprint, s.root, 16, 8, 0, staging(type, id), s.folders);
                 }
                 case WEBDAV -> {
                     if (s.buckets.size() != 1) throw ApiException.invalid("WebDAV requires one logical bucket");

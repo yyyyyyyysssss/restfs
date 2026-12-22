@@ -46,12 +46,11 @@ import {
   appName,
   bytes,
   download,
-  invalidate,
   kindNames,
   prefs,
   sign,
   tr,
-  useApi,
+  useApi, useSpaces, useDeletion,
   type Item,
   type Page,
   type Application,
@@ -139,12 +138,14 @@ function Preview({ file: f }: { file: Item }) {
 
 export function Files({ apps, config, upload }: { apps: Application[]; config: Config; upload?: () => void }) {
   const { message, modal } = App.useApp()
+  const startDeletion = useDeletion()
   const app = prefs((s) => s.app)
   const [view, setView] = useState(localStorage.view || 'grid')
   const [q, setQ] = useState(''),
     [search, setSearch] = useState('')
   const [kind, setKind] = useState(''),
     [filters, setFilters] = useState(false)
+  const space = useSpaces()
   const [params, setParams] = useState<Record<string, string>>({})
   const [pages, setPages] = useState<number[]>([]),
     [selected, select] = useState<Item[]>([])
@@ -212,16 +213,16 @@ export function Files({ apps, config, upload }: { apps: Application[]; config: C
         'Files and thumbnails will be removed. This cannot be undone.',
       ),
       okButtonProps: { danger: true },
-      onOk: async () => {
-        const { failed } = await api<{ failed: string[] }>('files/batch-delete', {
-          ids: items.map((f) => f.id),
-        })
-        if (failed.length) message.error(tr('删除失败或待重试', 'Pending or failed') + ' · ' + failed.length)
-        else message.success(tr('文件已删除', 'Files deleted'))
+      onOk: () => {
         setDetail(undefined)
         select([])
         setPages([])
-        invalidate('files', 'overview')
+        const ids = items.map(f => f.id)
+        startDeletion(ids, async () => {
+          const { failed } = await api<{ failed: string[] }>('files/batch-delete', { ids })
+          if (failed.length) message.error(tr('删除失败或待重试', 'Pending or failed') + ' · ' + failed.length)
+          else message.success(tr('文件已删除', 'Files deleted'))
+        }, items.map(f => 'storages/' + f.storage_id + '/objects'))
       },
     })
   }
@@ -294,7 +295,7 @@ export function Files({ apps, config, upload }: { apps: Application[]; config: C
       options={values.map((value) => ({ value }))}
       onChange={(v) => {
         setPages([])
-        setParams((p) => ({ ...p, [name]: v || '' }))
+        setParams((p) => ({ ...p, ...(name === 'storageId' ? {bucket:''} : {}), [name]: v || '' }))
       }}
     />
   )
@@ -314,7 +315,7 @@ export function Files({ apps, config, upload }: { apps: Application[]; config: C
           </div>
           <h1>{tr('文件空间', 'File space')}</h1>
           <p>{upload ? tr('拖入文件即可上传，或从设备中选择。','Drop files here or select from your device.') :
-            app ? tr('当前应用或存储位置不可上传','Uploads unavailable') : tr('在右上角选择应用后即可上传。','Select a workspace to upload.')}</p>
+            app ? tr('当前应用或存储空间不可上传','Uploads unavailable') : tr('在右上角选择应用后即可上传。','Select a workspace to upload.')}</p>
           <Button disabled={!upload} type="primary" size="large" icon={<UploadCloud size={18} />} onClick={upload}>
             {tr('上传文件', 'Upload files')}
           </Button>
@@ -372,7 +373,15 @@ export function Files({ apps, config, upload }: { apps: Application[]; config: C
       {filters && (
         <div className="filters line">
           {filter('storageId', tr('存储', 'Storage'), config.storageIds)}
-          {filter('bucket', 'Bucket', config.buckets)}
+          <Select allowClear placeholder={tr('存储空间', 'Storage space')}
+            value={params.bucket ? params.storageId + '/' + params.bucket : undefined}
+            options={(params.storageId ? [params.storageId] : config.storageIds).flatMap(id =>
+              (config.instanceBuckets[id] || []).map(bucket => ({value:id + '/' + bucket, label:space(id,bucket)})))}
+            onChange={value => {
+              const [storageId, bucket] = value?.split('/') || [params.storageId, '']
+              setPages([])
+              setParams(p => ({...p, storageId, bucket}))
+            }} />
           {filter('visibility', tr('可见性', 'Visibility'), ['PRIVATE', 'PUBLIC'])}
           <Select
             value={params.order || 'desc'}
@@ -459,7 +468,7 @@ export function Files({ apps, config, upload }: { apps: Application[]; config: C
                   {f.filename}
                 </b>
                 <small>
-                  {bytes(f.size)} · {f.storage_id} / {f.bucket}
+                  {bytes(f.size)} · {space(f.storage_id, f.bucket)}
                 </small>
               </div>
               {list && (
@@ -538,7 +547,7 @@ export function Files({ apps, config, upload }: { apps: Application[]; config: C
           <Group title={tr('基本信息','Overview')}>
             <Properties rows={{
               [tr('所属应用','App')]: appName(apps, detail.app_id),
-              [tr('存储位置','Storage')]: detail.storage_id + ' / ' + detail.bucket,
+              [tr('存储空间','Storage space')]: space(detail.storage_id, detail.bucket),
               [tr('上传人','Subject')]: detail.subject || '—',
               [tr('上传时间','Uploaded')]: date(detail.created_at),
               [tr('可见性','Visibility')]: detail.visibility === 'PUBLIC' ? tr('公开','Public') : tr('私有','Private'),

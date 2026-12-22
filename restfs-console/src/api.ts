@@ -1,3 +1,4 @@
+import { App } from 'antd'
 import { QueryClient, useQuery } from '@tanstack/react-query'
 import type { StorageId, Capabilities, Visibility } from '@restfs/sdk'
 import { create } from 'zustand'
@@ -23,6 +24,37 @@ export type Application = {
   maxSize: number
   status: string
 }
+export type Instance = {
+  storageId: string
+  type: string
+  name: string
+  version: number
+  enabled: boolean
+  primary: boolean
+  config: { buckets: string[]; endpoint?: string; host?: string; root?: string; folders?: Record<string, string>; [key: string]: unknown }
+}
+
+export function mappedFolder(config: Instance['config'], bucket: string) {
+  const name = config.folders?.[bucket]
+  return typeof name === 'string' ? name : bucket
+}
+
+export function spaceName(instance: Instance | undefined, bucket: string) {
+  if (!instance) return bucket
+  if (instance.type === 'WEBDAV') return tr('根目录', 'Root')
+  return mappedFolder(instance.config, bucket) || tr('根目录', 'Root')
+}
+
+export function useSpaces() {
+  const {data: instances} = useApi<Instance[]>('storages')
+  return (id: string, bucket: string, alias?: string) => {
+    if (alias !== undefined && alias !== id + ' / ' + bucket) return alias
+    const instance = instances?.find(row => row.storageId === id)
+    if (!instance) return id + ' / ' + bucket
+    return instance.name + ' / ' + spaceName(instance, bucket)
+  }
+}
+
 export type Config = {
   instanceBuckets: Record<string, string[]>
   storageIds: StorageId[]
@@ -117,6 +149,23 @@ export function useApi<T>(path: string, interval?: number) {
 }
 export const invalidate = (...keys: string[]) =>
   keys.forEach((k) => void cache.invalidateQueries({ queryKey: [k] }))
+const deleting = new Set<string>()
+export function useDeletion() {
+  const { message } = App.useApp()
+  return (keys: string[], run: () => Promise<void>, refresh: string[]) => {
+    if (keys.some(key => deleting.has(key))) {
+      message.info(tr('文件正在删除中', 'Deletion already in progress'))
+      return
+    }
+    keys.forEach(key => deleting.add(key))
+    const close = message.loading(tr('正在删除文件…', 'Deleting files…'), 0)
+    void run().catch((e: Error) => { message.error(e.message) }).finally(() => {
+      close()
+      keys.forEach(key => deleting.delete(key))
+      invalidate('files', 'overview', 'uploads', ...new Set(refresh))
+    })
+  }
+}
 export function bytes(n: number) {
   const u = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
   let i = 0

@@ -1,5 +1,7 @@
 target/
 data/
+restfs.db
+restfs.db-*
 .idea/
 .vscode/
 *.iml
@@ -15,3 +17,7 @@ restfs-console/dist/
 deploy/.env.*
 !deploy/.env.example
 backups/
+
+restfs-sdk-kotlin/.gradle/
+restfs-sdk-kotlin/.kotlin/
+restfs-sdk-kotlin/build/

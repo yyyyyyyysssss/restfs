@@ -46,11 +46,14 @@ class StorageExplorer {
 
     @GetMapping
     Page list(@PathVariable String id, @RequestParam String bucket,
-                             @RequestParam(defaultValue="") String path, @RequestParam(required=false) String cursor) {
+                             @RequestParam(defaultValue="") String path, @RequestParam(required=false) String cursor,
+                             @RequestParam(defaultValue="100") int limit,
+                             @RequestParam(defaultValue="false") boolean refresh) {
+        if (limit < 1 || limit > 100) throw ApiException.invalid("Limit must be between 1 and 100");
         if (!path.isEmpty()) StorageBrowser.validate(path);
         registry.bucket(id, bucket);
         var storage = registry.require(id);
-        var page = storage.browse(bucket, path, cursor);
+        var page = storage.browse(bucket, path, cursor, limit, refresh);
         var names = page.items().stream().filter(item -> !item.directory()).map(StorageBrowser.Item::name).toList();
         var managed = metadata(id, bucket, names);
         var items = page.items().stream().map(item -> {
@@ -101,7 +104,8 @@ class StorageExplorer {
     private Entry entry(StorageProvider storage, String bucket, String path, String name, long size, Long modifiedAt,
                         FileObject saved, StorageProvider.Metadata meta) {
         boolean owned = saved != null && managedPath(storage, bucket, path, name);
-        if (!owned || saved.getStatus() != FileStatus.READY) saved = null;
+        // Keep the managed ID available for an idempotent delete retry.
+        if (!owned || (saved.getStatus() != FileStatus.READY && saved.getStatus() != FileStatus.DELETING)) saved = null;
         String filename = saved == null ? name : saved.getOriginalName();
         String type = saved == null ? null : saved.getContentType();
         if (type == null || type.isBlank() || type.split(";", 2)[0].strip().equalsIgnoreCase("application/octet-stream")) {
@@ -287,7 +291,7 @@ class StorageExplorer {
         if (reserved(id, bucket, path))
             throw ApiException.conflict("Reserved object. Delete managed files by file ID");
         // Recheck the listing: a WebDAV DELETE on a collection can recursively remove its contents.
-        var matches = storage.browse(bucket, parent, cursor).items().stream()
+        var matches = storage.browse(bucket, parent, cursor, 100, true).items().stream()
                 .filter(item -> item.name().equals(name)).toList();
         if (matches.size() != 1 || matches.getFirst().directory() || matches.getFirst().size() != size)
             throw ApiException.conflict("File changed or unavailable. Refresh the directory");

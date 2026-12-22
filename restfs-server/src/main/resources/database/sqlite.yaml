@@ -1,0 +1,18 @@
+spring:
+  datasource:
+    url: jdbc:sqlite:${RESTFS_SQLITE_PATH:./restfs.db}
+    driver-class-name: org.sqlite.JDBC
+    hikari:
+      maximum-pool-size: 4
+      minimum-idle: 1
+      data-source-properties:
+        journal_mode: WAL
+        busy_timeout: 10000
+        foreign_keys: true
+        # Reserve the writer before any transactional read-modify-write sequence.
+        transaction_mode: IMMEDIATE
+  sql:
+    init:
+      mode: always
+      continue-on-error: false
+      schema-locations: classpath:sql/sqlite.sql

@@ -11,7 +11,28 @@ final class ManagedStorage implements StorageProvider {
     private boolean retired;
     private int active;
 
-    ManagedStorage(StorageProvider delegate) { this.delegate = delegate; }
+    private final DirectoryCache directories;
+    private final Object namespace = new Object();
+
+    ManagedStorage(StorageProvider delegate) { this(delegate, new DirectoryCache()); }
+
+    ManagedStorage(StorageProvider delegate, DirectoryCache directories) {
+        this.delegate = delegate;
+        this.directories = directories;
+    }
+
+    private void invalidate(ObjectKey object) {
+        if (paginationStrategy() == PaginationStrategy.NATIVE) return;
+        if (object.externalPath() != null) {
+            String path = object.externalPath();
+            directories.invalidate(namespace, object.bucket(), path.substring(0, Math.max(0, path.lastIndexOf('/'))), false);
+            return;
+        }
+        String key = object.key();
+        String folder = type() == StorageType.WEBDAV ? object.bucket()
+                : key.length() < 4 ? "" : key.substring(0, 2) + "/" + key.substring(2, 4);
+        directories.invalidate(namespace, object.bucket(), folder, true);
+    }
 
     private synchronized void acquire() {
         if (retired) throw ApiException.conflict("Storage configuration changed, retry");
@@ -19,13 +40,18 @@ final class ManagedStorage implements StorageProvider {
     }
 
     private synchronized void release() {
-        if (--active == 0 && retired) delegate.close();
+        if (--active == 0 && retired) dispose();
     }
 
     @Override public synchronized void close() {
         if (retired) return;
         retired = true;
-        if (active == 0) delegate.close();
+        if (active == 0) dispose();
+    }
+
+    private void dispose() {
+        if (paginationStrategy() == PaginationStrategy.CACHED) directories.retire(namespace);
+        delegate.close();
     }
 
     private InputStream stream(Supplier<InputStream> open) {
@@ -47,12 +73,27 @@ final class ManagedStorage implements StorageProvider {
 
     @Override public void change(Change change) {
         acquire();
-        try { delegate.change(change); } finally { release(); }
+        try {
+            delegate.change(change);
+            if (paginationStrategy() == PaginationStrategy.CACHED) {
+                directories.invalidate(namespace, change.bucket(), change.path(), false);
+                if (change.directory()) {
+                    directories.subtree(namespace, change.bucket(), change.source());
+                    if (change.action() == Action.RENAME) directories.subtree(namespace, change.bucket(), change.target());
+                }
+            }
+        } finally { release(); }
     }
 
-    @Override public Page browse(String bucket, String path, String cursor) {
+    @Override public PaginationStrategy paginationStrategy() { return delegate.paginationStrategy(); }
+
+    @Override public Page browse(String bucket, String path, String cursor, int limit, boolean refresh) {
         acquire();
-        try { return delegate.browse(bucket, path, cursor); } finally { release(); }
+        try {
+            if (paginationStrategy() == PaginationStrategy.NATIVE)
+                return delegate.browse(bucket, path, cursor, limit, refresh);
+            return directories.browse(namespace, delegate, bucket, path, cursor, limit, refresh);
+        } finally { release(); }
     }
 
     @Override public StorageType type() {
@@ -66,17 +107,26 @@ final class ManagedStorage implements StorageProvider {
     @Override
     public boolean createFile(Destination dest, InputStream data, long size, String contentType) {
         acquire();
-        try { return delegate.createFile(dest, data, size, contentType); } finally { release(); }
+        try {
+            boolean created = delegate.createFile(dest, data, size, contentType);
+            if (paginationStrategy() == PaginationStrategy.CACHED)
+                directories.invalidate(namespace, dest.bucket(), dest.folder(), dest.parents());
+            return created;
+        } finally { release(); }
     }
 
     @Override public String upload(ObjectKey key, String contentType, Supplier<InputStream> data, long size) {
         acquire();
-        try { return delegate.upload(key, contentType, data, size); } finally { release(); }
+        try {
+            var result = delegate.upload(key, contentType, data, size);
+            invalidate(key);
+            return result;
+        } finally { release(); }
     }
 
     @Override public void discardUpload(ObjectKey key) {
         acquire();
-        try { delegate.discardUpload(key); } finally { release(); }
+        try { delegate.discardUpload(key); invalidate(key); } finally { release(); }
     }
 
     @Override public String initiate(ObjectKey key, String contentType) {
@@ -91,7 +141,11 @@ final class ManagedStorage implements StorageProvider {
 
     @Override public Optional<String> complete(ObjectKey key, String uploadId, List<Part> parts, String contentType) {
         acquire();
-        try { return delegate.complete(key, uploadId, parts, contentType); } finally { release(); }
+        try {
+            var result = delegate.complete(key, uploadId, parts, contentType);
+            invalidate(key);
+            return result;
+        } finally { release(); }
     }
 
     @Override public void afterComplete(ObjectKey key, String uploadId) {
@@ -119,16 +173,20 @@ final class ManagedStorage implements StorageProvider {
 
     @Override public Metadata put(ObjectKey key, String contentType, byte[] bytes) {
         acquire();
-        try { return delegate.put(key, contentType, bytes); } finally { release(); }
+        try {
+            var result = delegate.put(key, contentType, bytes);
+            invalidate(key);
+            return result;
+        } finally { release(); }
     }
 
     @Override public void deleteWithVariants(ObjectKey original, Set<String> names) {
         acquire();
-        try { delegate.deleteWithVariants(original, names); } finally { release(); }
+        try { delegate.deleteWithVariants(original, names); invalidate(original); } finally { release(); }
     }
 
     @Override public void delete(ObjectKey key) {
         acquire();
-        try { delegate.delete(key); } finally { release(); }
+        try { delegate.delete(key); invalidate(key); } finally { release(); }
     }
 }

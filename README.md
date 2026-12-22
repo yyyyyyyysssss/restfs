@@ -84,8 +84,8 @@ docker compose up -d --build
 
 应用密钥 `AppSecret` 只保存在业务后端。浏览器从你的后端获取临时上传凭证，然后直接把文件传给 RestFS。
 
-**开发与运维**　[开发指南](docs/development.md) · [Java SDK](restfs-sdk-java/) · [JavaScript SDK](restfs-sdk-js/) · [Docker Compose](deploy/DEPLOY.md)
+**开发与运维**　[开发指南](docs/development.md) · [Kotlin SDK](restfs-sdk-kotlin/) · [JavaScript SDK](restfs-sdk-js/) · [Docker Compose](deploy/DEPLOY.md)
 
 ## 开源许可
 
-RestFS 服务端、控制台、Java SDK 和 JavaScript SDK 采用 [Apache License 2.0](LICENSE)。允许商业使用、修改和闭源集成。再分发时请附上许可证，保留适用的版权与归属声明，并在修改过的文件中注明改动。第三方依赖遵循各自的许可证。
+RestFS 服务端、控制台、Kotlin SDK 和 JavaScript SDK 采用 [Apache License 2.0](LICENSE)。允许商业使用、修改和闭源集成。再分发时请附上许可证，保留适用的版权与归属声明，并在修改过的文件中注明改动。第三方依赖遵循各自的许可证。

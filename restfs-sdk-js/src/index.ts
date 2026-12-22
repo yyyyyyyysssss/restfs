@@ -91,6 +91,8 @@ export class UploadTask {
   private last = -Infinity;
   private started = performance.now();
   private finished = false;
+  private dispatched = false;
+  get canPause() { return !this.finished && !this.dispatched && !this.abort.signal.aborted; }
   private cp?: UploadCheckpoint;
   get uploadId() { return this.cp?.uploadId; }
 
@@ -100,19 +102,33 @@ export class UploadTask {
     this.result = Promise.resolve().then(() => this.run());
   }
   pause() {
-    if (!this.finished && !this.paused) {
+    if (this.canPause && !this.paused) {
       this.paused = new Promise(resolve => { this.wake = resolve; });
       this.emit('PAUSED');
     }
   }
-  resume() { this.wake?.(); this.paused = undefined; }
+  resume() {
+    if (!this.paused) return;
+    this.wake?.();
+    this.paused = undefined;
+    this.wake = undefined;
+    this.last = -Infinity;
+    if (this.canPause) this.emit('UPLOADING');
+  }
+  private markDispatched() {
+    // The server starts merging automatically. Polling must never wait for resume.
+    this.dispatched = true;
+    this.resume();
+    this.last = -Infinity;
+    this.emit('UPLOADING');
+  }
   async cancel() {
     if (this.finished) return;
     this.abort.abort(new RestFsError('CANCELED',0,this.uploadId));
     this.resume();
-    // Let in-flight workers observe the abort before releasing the server session.
+    // Fence server writes immediately, even if a worker is queued behind another upload.
     if (this.cp && this.scope) {
-      await this.result.catch(() => {});
+      void this.result.catch(() => {});
       await this.discard();
     }
   }
@@ -228,8 +244,8 @@ export class UploadTask {
     const headers: Record<string,string> = {'Idempotency-Key':options.idempotencyKey ?? key()};
     const visibility = scope.visibility ?? caps.defaultVisibility ?? 'PRIVATE';
     await this.ready();
-    this.emit('UPLOADING');
     if (mode === 'SIMPLE') {
+      this.markDispatched();
       const body = new FormData();
       body.append('file',file,file.name);
       body.append('visibility',visibility);
@@ -240,6 +256,7 @@ export class UploadTask {
         progress:n => {this.bytes.set(1,n);this.emit('UPLOADING');}});
     }
     if (!file.size) throw new RestFsError('INVALID_SIZE');
+    this.emit('UPLOADING');
     const storageId = scope.storageId ?? caps.defaultStorageId;
     const backend = caps.storages.find(x => x.storageId === storageId);
     if (!backend) throw new RestFsError('INVALID_STORAGE');
@@ -268,10 +285,11 @@ export class UploadTask {
       await this.parts(session);
       session = await this.progress();
     }
-    this.emit('MERGING');
+    if (!this.dispatched) this.markDispatched();
+    if (session.status !== 'COMPLETED') this.emit('MERGING');
     const deadline = Date.now() + (config.mergeTimeoutMs ?? 600000);
     for (let delay=200;;delay=delay===200 ? 500 : Math.min(3000,delay*2)) {
-      await this.ready();
+      signal.throwIfAborted();
       if (session.status === 'COMPLETED' && session.file) return session.file;
       if (!['PENDING','UPLOADING','MERGING','RECOVERING'].includes(session.status))
         throw new RestFsError(session.errorCode ?? session.status);
@@ -285,29 +303,43 @@ export class UploadTask {
   }
   private async parts(session: Session) {
     const done = new Set(session.uploadedParts);
+    let remaining = this.total - done.size;
     let next = 1;
     let stopped = false;
     const worker = async () => {
       while (!stopped && next <= this.total) {
         const n = next++;
         if (done.has(n)) continue;
+        const start = (n-1)*session.partSize;
+        const blob = this.file.slice(start,start+session.partSize);
         await this.ready();
-        await this.client.pool.use(async () => {
+        const digest = await sha(blob);
+        // A paused upload must not occupy a shared request slot.
+        let sent = false;
+        while (!sent && !stopped) {
           await this.ready();
-          if (stopped) return;
-          const start = (n-1)*session.partSize;
-          const blob = this.file.slice(start,start+session.partSize);
-          const body = new FormData();
-          body.append('file',blob,'part');
-          const digest = await sha(blob);
-          await this.client.http.request('PUT','/uploads/'+id(session.uploadId)+'/parts/'+n,this.token,{
-            headers:{'X-Part-SHA256':digest},body,signal:this.abort.signal,
-            progress:bytes => {this.bytes.set(n,Math.min(blob.size,bytes));this.emit('UPLOADING');}});
-          this.bytes.delete(n);
-          this.confirmed += blob.size;
-          this.completed++;
-          this.emit('UPLOADING');
-        });
+          await this.client.pool.use(async () => {
+            this.abort.signal.throwIfAborted();
+            if (stopped || this.paused) return;
+            const body = new FormData();
+            body.append('file',blob,'part');
+            if (--remaining === 0) this.markDispatched();
+            await this.client.http.request('PUT','/uploads/'+id(session.uploadId)+'/parts/'+n,this.token,{
+              headers:{'X-Part-SHA256':digest},body,signal:this.abort.signal,
+              progress:bytes => {
+                this.bytes.set(n,Math.min(blob.size,bytes));
+                if (bytes >= blob.size) this.last = -Infinity;
+                this.emit('UPLOADING');
+              }});
+            this.abort.signal.throwIfAborted();
+            sent = true;
+            this.bytes.delete(n);
+            this.confirmed += blob.size;
+            this.completed++;
+            this.last = -Infinity;
+            this.emit('UPLOADING');
+          });
+        }
       }
     };
     const count = Math.min(this.total,this.client.options.parallelism ?? 4);

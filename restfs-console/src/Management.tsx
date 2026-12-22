@@ -1,4 +1,6 @@
-import { Group, SidePanel } from './SidePanel'
+import { useQuery } from '@tanstack/react-query'
+import type { Session } from '@restfs/sdk'
+import { FileSummary, Group, Properties, SidePanel } from './SidePanel'
 import { useState } from 'react'
 import {
   App,
@@ -41,10 +43,10 @@ import {
   tr,
   useApi,
   type Application,
-  type Placement,
+  type Placement, type Instance, mappedFolder, spaceName, useSpaces,
   type Config,
   type Overview,
-  type Page,
+  type Page, type Item,
   appName,
 } from './api'
 import { Transfers } from './Transfer'
@@ -65,14 +67,14 @@ type Keys = { appId: string; appSecret: string }
 function LocationEditor({ config, value = [], onChange }: {
   config: Config; value?: Placement[]; onChange?: (rows: Placement[]) => void
 }) {
-  const {data: instances} = useApi<Instance[]>('storages')
+  const space = useSpaces()
   const available = config.storageIds.flatMap(storageId => (config.instanceBuckets[storageId] || []).map(bucket => ({
-    storageId, bucket, name: (instances?.find(i => i.storageId === storageId)?.name || storageId) + ' / ' + bucket
+    storageId, bucket, name: space(storageId, bucket).slice(0, 128)
   }))).filter(l => !value.some(v => v.storageId === l.storageId && v.bucket === l.bucket))
   return <div className="location-list">
     {value.map((l,i) => <div key={l.storageId + '/' + l.bucket}>
       <div className="line">
-        <Input maxLength={128} value={l.name} aria-label={tr('位置名称','Location name')}
+        <Input maxLength={128} value={space(l.storageId, l.bucket, l.name)} aria-label={tr('空间名称','Space name')}
           onChange={e => onChange?.(value.map(v => v === l ? {...v,name:e.target.value} : v))}/>
         <Button type="text" disabled={!i} title={tr('设为默认','Set default')}
           onClick={() => onChange?.([l, ...value.filter(v => v !== l)])}
@@ -80,16 +82,17 @@ function LocationEditor({ config, value = [], onChange }: {
         <Button type="text" disabled={value.length === 1} title={tr('移除','Remove')}
           onClick={() => onChange?.(value.filter(v => v !== l))} icon={<X size={16}/>}/>
       </div>
-      <small>{l.storageId} / {l.bucket}{!i && tr(' · 默认',' · Default')}
+      <small>{space(l.storageId, l.bucket)}{!i && tr(' · 默认',' · Default')}
         {!config.instanceBuckets[l.storageId]?.includes(l.bucket) && tr(' · 不可用',' · Unavailable')}</small>
     </div>)}
-    {!!available.length && <Select value={null} placeholder={tr('添加存储位置','Add location')}
+    {!!available.length && <Select value={null} placeholder={tr('添加存储空间','Add space')}
       onChange={i => onChange?.([...value, available[Number(i)]])}
       options={available.map((l,i) => ({label:l.name, value:String(i)}))}/>}
   </div>
 }
 
 export function Applications({ apps, config }: Props) {
+  const space = useSpaces()
   const { state } = useLocation()
   const source = apps.find(a => a.appId === state?.useSystemDefault)
   const [editor, setEditor] = useState<Partial<Application> | undefined>(() => {
@@ -97,7 +100,7 @@ export function Applications({ apps, config }: Props) {
     const { defaultStorageId: storageId, defaultBucket: bucket } = config
     const existing = source.locations.find(l => l.storageId === storageId && l.bucket === bucket)
     return { ...source, locations: [
-      existing ?? { storageId, bucket, name: storageId + ' / ' + bucket },
+      existing ?? { storageId, bucket, name: space(storageId, bucket).slice(0, 128) },
       ...source.locations.filter(l => l !== existing),
     ] }
   })
@@ -166,7 +169,7 @@ export function Applications({ apps, config }: Props) {
               />
             </p>
             <p>
-              {a.locations.map(l => l.name).join(', ')} · {bytes(a.maxSize)}
+              {a.locations.map(l => space(l.storageId, l.bucket, l.name)).join(', ')} · {bytes(a.maxSize)}
             </p>
             <div className="line wrap">
               {a.permissions.map((p) => (
@@ -219,7 +222,7 @@ export function Applications({ apps, config }: Props) {
               permissions: grants.slice(0, 5),
               maxSize: config.limits.maxFileSize,
               locations: [{storageId:config.defaultStorageId, bucket:config.defaultBucket,
-                name:config.defaultStorageId + ' / ' + config.defaultBucket}],
+                name:space(config.defaultStorageId, config.defaultBucket).slice(0,128)}],
               defaultVisibility:'PRIVATE',
               active: editor.status !== 'DISABLED',
               ...editor,
@@ -235,14 +238,14 @@ export function Applications({ apps, config }: Props) {
               <Input maxLength={128} placeholder="Atlas" />
             </Form.Item>
             </Group>
-            <Group title={tr('存储位置','Locations')}>
+            <Group title={tr('存储空间','Storage spaces')}>
             {source && <Alert type="info" showIcon message={tr(
-              '已将系统默认位置排到首位。保存后，应用将获得列表中各位置的访问权限，后续上传默认使用首项。已有文件不会迁移。',
+              '已将系统默认空间排到首位。保存后，应用将获得列表中各空间的访问权限，后续上传默认使用首项。已有文件不会迁移。',
               'The system default is listed first. Saving grants access to the listed locations and uses the first for future uploads. Existing files stay in place.'
             )}/>}
             <Form.Item name="locations" rules={[{
               validator: (_, rows: Placement[]) => rows.length && rows.every(r => r.name.trim())
-                ? Promise.resolve() : Promise.reject(Error(tr('请填写位置名称','Name each location')))
+                ? Promise.resolve() : Promise.reject(Error(tr('请填写空间名称','Name each space')))
             }]}>
               <LocationEditor config={config}/>
             </Form.Item>
@@ -321,7 +324,73 @@ export function Applications({ apps, config }: Props) {
     </>
   )
 }
+function sessionStatus(status: string) {
+  const labels: Record<string, string> = {
+    PENDING: tr('等待上传', 'Pending'), UPLOADING: tr('上传中', 'Uploading'),
+    MERGING: tr('合并中', 'Merging'), RECOVERING: tr('恢复中', 'Recovering'),
+    FAILED: tr('失败', 'Failed'), COMPLETED: tr('已完成', 'Completed'),
+    EXPIRED: tr('已过期', 'Expired'), EXPIRING: tr('清理中', 'Expiring'),
+    ABORTED: tr('已取消', 'Canceled'), ABORTING: tr('取消中', 'Canceling'),
+  }
+  return labels[status] ?? status
+}
+
+function SessionDetails({ row, apps }: { row: Item; apps: Application[] }) {
+  const space = useSpaces()
+  const { data, error, refetch, isFetching } = useQuery({
+    queryKey: ['uploads', row.id],
+    queryFn: () => api<Session & { contentType: string }>('uploads/' + row.id),
+    staleTime: 0,
+    refetchInterval: query => ['PENDING','UPLOADING','MERGING','RECOVERING','ABORTING','EXPIRING']
+      .includes(query.state.data?.status ?? row.status) ? 3000 : false,
+  })
+  const status = data?.status ?? row.status
+  const sent = data?.uploadedBytes ?? row.uploaded_bytes
+  const size = data?.totalSize ?? row.size
+  const count = data?.uploadedParts.length ?? row.uploaded_parts
+  const total = data?.totalParts ?? row.total_parts
+  const percent = size ? Math.floor(100 * sent / size) : 0
+  const completed = status === 'COMPLETED'
+  return <>
+    <FileSummary name={row.filename} type={data?.contentType || 'application/octet-stream'} size={size}/>
+    <Group title={tr('传输进度', 'Progress')}>
+      <div className="line">
+        <Tag color={completed ? 'success' : status === 'FAILED' ? 'error' : 'default'}>{sessionStatus(status)}</Tag>
+        <span className="grow">{bytes(sent)} / {bytes(size)}</span>
+        <b>{percent}%</b>
+        <Button type="text" size="small" loading={isFetching} onClick={() => refetch()}
+          aria-label={tr('刷新进度','Refresh progress')} icon={<RefreshCw size={15}/>}/>
+      </div>
+      <Progress percent={percent} showInfo={false} status={status === 'FAILED' ? 'exception' : completed ? 'success' : 'normal'}/>
+      <small>{tr('已确认分片', 'Confirmed parts')} · {count} / {total}
+        {data && <> · {bytes(data.partSize)} / {tr('片','part')}</>}</small>
+      {!!count && data && <details className="session-parts">
+        <summary>{tr('查看分片编号','View part numbers')}</summary>
+        <div>{data.uploadedParts.join(', ')}</div>
+      </details>}
+    </Group>
+    <Group title={tr('传输信息', 'Transfer information')}>
+      {error && <Alert type="error" showIcon title={error.message}/>}
+      {data?.errorCode && <Alert type="warning" showIcon title={data.errorCode}/>}
+      {completed && data && !data.file && <Alert showIcon type="info"
+        title={tr('原文件已删除或正在删除，上传记录已保留。','File deleted or being deleted. Upload history is retained.')}/>}
+      <Properties rows={{
+        [tr('应用','Application')]: appName(apps, row.app_id),
+        [tr('存储位置','Location')]: space(row.storage_id, row.bucket),
+        [tr('创建时间','Created')]: dayjs(row.created_at).format('YYYY-MM-DD HH:mm:ss'),
+        ...(!completed && { [tr('到期时间','Expires')]: dayjs(data?.expiresAt ?? row.expires_at).format('YYYY-MM-DD HH:mm:ss') }),
+      }}/>
+      <Properties technical rows={{
+        [tr('会话 ID','Session ID')]: row.id,
+        ...(data?.file && { [tr('文件 ID','File ID')]: data.file.id }),
+        ...(data?.file?.checksum && { 'SHA-256': data.file.checksum }),
+      }}/>
+    </Group>
+  </>
+}
+
 export function Sessions({ apps }: { apps: Application[] }) {
+  const [detail, setDetail] = useState<Item>()
   const [stack, setStack] = useState<number[]>([]),
     [state, setState] = useState('')
   const app = prefs((s) => s.app)
@@ -329,11 +398,14 @@ export function Sessions({ apps }: { apps: Application[] }) {
     'uploads?appId=' + app + '&status=' + state + (stack.length ? '&cursor=' + stack.at(-1) : ''),
     15000,
   )
-  const { modal, message } = App.useApp()
+  const { modal } = App.useApp()
   return (
     <>
       <PageHead title={tr('传输中心', 'Transfers')} />
       <Transfers apps={apps} />
+      <SidePanel icon={Server} title={tr('传输详情', 'Transfer details')} open={!!detail} onClose={() => setDetail(undefined)}>
+        {detail && <SessionDetails row={detail} apps={apps}/>}
+      </SidePanel>
       <section className="surface section">
         <div className="line spaced wrap">
           <h3 className="grow">{tr('服务端会话', 'Server sessions')}</h3>
@@ -356,7 +428,7 @@ export function Sessions({ apps }: { apps: Application[] }) {
               'ABORTED',
               'ABORTING',
               'EXPIRING',
-            ].map((value) => ({ value, label: value || tr('全部状态', 'All statuses') }))}
+            ].map((value) => ({ value, label: sessionStatus(value) || tr('全部状态', 'All statuses') }))}
           />
           <Button icon={<RefreshCw size={14} />} onClick={() => refetch()} />
         </div>
@@ -392,7 +464,7 @@ export function Sessions({ apps }: { apps: Application[] }) {
                 </>
               ),
             },
-            { title: tr('状态', 'Status'), dataIndex: 'status', render: (s) => <Tag>{s}</Tag> },
+            { title: tr('状态', 'Status'), dataIndex: 'status', render: (s) => <Tag>{sessionStatus(s)}</Tag> },
             {
               title: tr('到期时间', 'Expires'),
               dataIndex: 'expires_at',
@@ -406,29 +478,7 @@ export function Sessions({ apps }: { apps: Application[] }) {
                   <Button
                     size="small"
                     type="link"
-                    onClick={async () => {
-                      try {
-                        const v = await api<{ uploadedParts: number[]; errorCode: string }>('uploads/' + r.id)
-                        modal.info({
-                          title: r.filename,
-                          content: (
-                            <>
-                              <p>{r.id}</p>
-                              <p>
-                                {r.storage_id} / {r.bucket}
-                              </p>
-                              <p>
-                                {bytes(r.uploaded_bytes)} / {bytes(r.size)}
-                              </p>
-                              {v.errorCode}
-                              <pre>{v.uploadedParts.join(', ')}</pre>
-                            </>
-                          ),
-                        })
-                      } catch (e) {
-                        message.error((e as Error).message)
-                      }
-                    }}
+                    onClick={() => setDetail(r)}
                   >
                     {tr('详情', 'Details')}
                   </Button>
@@ -469,15 +519,34 @@ export function Sessions({ apps }: { apps: Application[] }) {
   )
 }
 
-type Instance = {
-  storageId: string
-  type: string
-  name: string
-  version: number
-  enabled: boolean
-  primary: boolean
-  config: { buckets: string[]; endpoint?: string; host?: string; [key: string]: unknown }
+function storagePath(instance: Instance, bucket: string) {
+  const { type, config, storageId } = instance
+  if (type === 'S3') return bucket
+  const root = type === 'SFTP' ? (config.root || '').replace(/\/+$/, '')
+    : tr('数据目录', 'Data directory') + (storageId === 'LOCAL' ? '' : '/.instances/' + storageId)
+  return root + '/' + mappedFolder(config, bucket)
 }
+
+// Keep existing API identifiers stable when directories are reordered.
+function directorySettings(names: string[], previous?: Instance['config']) {
+  const folders: Record<string,string> = {}
+  const buckets = names.map(name => {
+    const existing = previous?.buckets.find(key => (mappedFolder(previous, key)) === name)
+    if (!existing && !name && !previous?.buckets.includes('restfs')) {
+      folders.restfs = ''
+      return 'restfs'
+    }
+    let key = existing || name
+    if (!existing && (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(name) ||
+      /\.\.|^\d+(?:\.\d+){3}$/.test(name) || previous?.buckets.includes(name))) {
+      key = 'dir-' + Array.from(crypto.getRandomValues(new Uint8Array(10)), n => n.toString(16).padStart(2,'0')).join('')
+    }
+    if (name !== key) folders[key] = name
+    return key
+  })
+  return { buckets, folders }
+}
+
 export function Storage({ config, apps }: Props) {
   const { data } = useApi<Overview>('overview')
   const { data: instances, error } = useApi<Instance[]>('storages')
@@ -497,17 +566,32 @@ export function Storage({ config, apps }: Props) {
   const keepSecrets = editing && !credentialsChanged
   const locationChanged = credentialsChanged || (protocol === 'SFTP' && changed('root'))
     || (protocol === 'S3' && changed('region', 'pathStyle'))
-  const removed = editing ? previous?.buckets.filter(bucket => !values.buckets?.includes(bucket)) ?? [] : []
+  const directoryMode = protocol === 'LOCAL' || protocol === 'SFTP'
+  const useRoot = directoryMode && values.useRoot && editor?.storageId !== 'LOCAL'
+  const webDavFolder = editing ? previous?.buckets[0] : 'restfs'
+  const removed = editing && previous?.buckets.some(key => {
+    if (protocol === 'S3') return !values.buckets?.includes(key)
+    if (!directoryMode) return false
+    const folder = mappedFolder(previous, key)
+    return useRoot ? folder !== '' : !values.directories?.includes(folder)
+  })
   const required = [{ required: true }]
   const refresh = () => invalidate('storages', 'storage-config', 'overview')
   function open(row: Partial<Instance>) {
     form.resetFields()
-    form.setFieldsValue({ ...row, ...row.config })
+    const settings = row.config
+    const names = settings ? settings.buckets.map(key => mappedFolder(settings, key)) : []
+    form.setFieldsValue({ ...row, ...row.config, directories: row.version ? names.filter(Boolean) : [],
+      useRoot: !row.version || names[0] === '' })
     edit(row)
   }
   async function submit(test: boolean) {
     try {
-      const { name, storageId, type, ...config } = await form.validateFields()
+      const { name, storageId, type, directories, useRoot: rootOnly, ...config } = await form.validateFields()
+      if (type === 'WEBDAV') config.buckets = [webDavFolder]
+      if (type === 'SFTP' || type === 'LOCAL') {
+        Object.assign(config, directorySettings(rootOnly ? [''] : directories, editing ? previous : undefined))
+      }
       const body = { storageId, name, type, config, version: editor?.version ?? 0 }
       setBusy(true)
       if (test) {
@@ -527,7 +611,7 @@ export function Storage({ config, apps }: Props) {
     try {
       await api('storages/' + row.storageId + '/' + action + '?version=' + row.version, {})
       refresh()
-      if (action === 'default') message.success(tr('系统默认存储已更新。已有应用保留各自的上传位置。', 'System default updated. Existing apps keep their upload locations.'))
+      if (action === 'default') message.success(tr('系统默认存储已更新。已有应用保留各自的上传空间。', 'System default updated. Existing apps keep their upload locations.'))
     } catch (e) { message.error((e as Error).message) }
   }
   function confirm(row: Instance, action: string) {
@@ -547,7 +631,7 @@ export function Storage({ config, apps }: Props) {
     <>
       <PageHead title={tr('存储实例', 'Storage instances')}>
         <Button type="primary" icon={<Plus size={16} />} onClick={() => open({ type: 'S3', config: {
-          buckets: [config.defaultBucket], pathStyle: true, region: 'us-east-1', port: 22, root: '/upload',
+          buckets: ['restfs'], pathStyle: true, region: 'us-east-1', port: 22, root: '/upload',
         } })}>{tr('新增存储', 'Add storage')}</Button>
       </PageHead>
       {error && <Alert type="error" message={error.message} />}
@@ -562,7 +646,9 @@ export function Storage({ config, apps }: Props) {
             </div>
             <p style={{ overflowWrap: 'anywhere' }}>{row.type} · <code>{row.storageId}</code></p>
             <small style={{ overflowWrap: 'anywhere' }}>{row.config.endpoint || row.config.host || tr('本地数据目录', 'Local volume')}</small>
-            <p style={{ overflowWrap: 'anywhere' }}>{row.config.buckets.join(' · ')}</p>
+            <p style={{ overflowWrap: 'anywhere' }}>{row.type === 'WEBDAV'
+              ? tr('托管上传目录', 'Managed uploads') + ' /' + row.config.buckets[0]
+              : row.config.buckets.map(bucket => storagePath(row, bucket)).join(' · ')}</p>
             <div className="line wrap">
               {row.enabled && <Button type="primary" onClick={() => navigate('/explorer?storageId=' + row.storageId)}>{tr('浏览', 'Browse')}</Button>}
               <Button onClick={() => open(row)}>{tr('配置与测试', 'Edit & test')}</Button>
@@ -601,13 +687,13 @@ export function Storage({ config, apps }: Props) {
             <Input disabled={editing} placeholder="home-nas" />
           </Form.Item>
           </div>
-          <Form.Item name="buckets" label={tr('存储桶（首项为默认）', 'Buckets (first is default)')} rules={required}
-            extra={removed.length ? tr('只能移除未被文件、上传任务或应用引用的桶。不会删除桶内文件。', 'Only unreferenced buckets can be removed. Files are kept.') : undefined}>
+          {protocol === 'S3' && <Form.Item name="buckets" preserve label={tr('存储桶（首项为默认）', 'Buckets (first is default)')} rules={required}>
             <Select mode="tags" tokenSeparators={[',']} />
-          </Form.Item>
+          </Form.Item>}
           </Group>
           {protocol && protocol !== 'LOCAL' && <Group title={tr('连接设置','Connection')}>
-          {(protocol === 'S3' || protocol === 'WEBDAV') && <Form.Item name="endpoint" label={protocol === 'WEBDAV' ? tr('WebDAV 根目录 URL', 'WebDAV root URL') : 'Endpoint'} rules={required}>
+          {(protocol === 'S3' || protocol === 'WEBDAV') && <Form.Item name="endpoint" extra={protocol === 'WEBDAV' ? tr('从此地址浏览，托管上传写入子目录 /','Browse from this URL. Managed uploads go to /') + webDavFolder : undefined}
+            label={protocol === 'WEBDAV' ? tr('WebDAV 根目录 URL', 'WebDAV root URL') : 'Endpoint'} rules={required}>
             <Input placeholder={protocol === 'WEBDAV' ? 'https://nas.example.com/dav/' : 'https://s3.example.com'} />
           </Form.Item>}
           {protocol === 'S3' && <>
@@ -623,8 +709,21 @@ export function Storage({ config, apps }: Props) {
             <Form.Item name="port" label={tr('端口', 'Port')}><InputNumber min={1} max={65535} placeholder="22"/></Form.Item>
             </div>
             <Form.Item name="fingerprint" label={tr('主机指纹', 'Host fingerprint')} rules={required}><Input placeholder="SHA256:..."/></Form.Item>
-            <Form.Item name="root" label={tr('根目录', 'Root folder')} rules={required}><Input /></Form.Item>
+            <Form.Item name="root" preserve label={tr('根目录', 'Root folder')} rules={required}><Input /></Form.Item>
           </>}
+          </Group>}
+          {directoryMode && <Group title={tr('存储空间','Storage spaces')}>
+            {editor?.storageId !== 'LOCAL' && <Form.Item name="useRoot" preserve valuePropName="checked">
+              <Checkbox>{tr('直接使用根目录','Use root directory directly')}</Checkbox>
+            </Form.Item>}
+            {!useRoot && <Form.Item name="directories" preserve label={protocol === 'SFTP' ? tr('远程子目录','Remote folders') : tr('本地子目录','Local folders')}
+              extra={tr('输入目录名后按回车，首项为默认空间。支持中文和空格。','Press Enter after each name. The first folder is the default.')}
+              rules={[{validator: (_, names: string[]) => names?.length && names.length <= 32 &&
+                names.every(n => n.trim() && !n.startsWith('.') && !/[/:\\%<>"|?*]/.test(n) && !/[. ]$/.test(n))
+                ? Promise.resolve() : Promise.reject(Error(tr('请填写 1 至 32 个有效子目录名','Enter 1 to 32 valid folder names')))}]}>
+              <Select mode="tags" placeholder={tr('例如：家庭相册','e.g. Family photos')} />
+            </Form.Item>}
+            {useRoot && <small>{protocol === 'SFTP' ? values.root : tr('当前实例的独立数据目录','This instance’s own data directory')}</small>}
           </Group>}
           {protocol && protocol !== 'LOCAL' && <Group title={tr('身份验证','Authentication')}>
           {protocol === 'S3' && <>
@@ -635,23 +734,27 @@ export function Storage({ config, apps }: Props) {
             {secret('password',tr('密码','Password'))}
           </>}
           </Group>}
+          {removed && <Alert type="info" showIcon message={tr(
+            '只能移除未被应用、文件或上传任务引用的空间。原目录和文件会保留。',
+            'Only unused spaces can be removed. Existing directories and files are kept.'
+          )} />}
           {locationChanged && <Alert type="warning" showIcon
             message={tr('修改位置不会迁移文件，原有文件和上传任务可能无法访问。', 'Changing the location does not move files. Existing files and uploads may become inaccessible.')}
             description={credentialsChanged ? tr('连接信息已变更，请重新填写凭据。', 'Enter credentials again for the new connection.') : undefined} />}
         </Form>
       </SidePanel>
       <section className="surface section">
-        <h3>Buckets</h3>
-        {config.buckets.map((name) => {
-          const g = data?.groups.filter((r) => r.bucket_name === name) || []
+        <h3>{tr('存储空间','Storage spaces')}</h3>
+        {instances?.filter(row => row.enabled).flatMap(row => row.config.buckets.map(name => {
+          const g = data?.groups.filter((r) => r.storage_id === row.storageId && r.bucket_name === name) || []
           return (
-            <div key={name} className="line bucket wrap">
+            <div key={row.storageId + "/" + name} className="line bucket wrap">
               <Box size={18} />
-              <b>{name}</b>
-              {config.defaultBucket === name && <Tag>{tr('默认', 'Default')}</Tag>}
+              <b>{row.name} / {spaceName(row, name)}</b>
+              {config.defaultStorageId === row.storageId && config.defaultBucket === name && <Tag>{tr('默认', 'Default')}</Tag>}
               <small className="grow">
                 {apps
-                  .filter((a) => a.locations.some(l => l.bucket === name))
+                  .filter((a) => a.locations.some(l => l.storageId === row.storageId && l.bucket === name))
                   .map((a) => a.appName)
                   .join(' · ')}
               </small>
@@ -661,7 +764,7 @@ export function Storage({ config, apps }: Props) {
               <b>{bytes(g.reduce((n, x) => n + Number(x.bytes), 0))}</b>
             </div>
           )
-        })}
+        }))}
       </section>
       <section className="surface section">
         <h3>{tr('服务端上传限制', 'Upload limits')}</h3>

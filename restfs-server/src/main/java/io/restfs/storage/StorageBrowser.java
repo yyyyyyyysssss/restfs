@@ -39,7 +39,19 @@ public interface StorageBrowser {
     }
     record Page(List<Item> items, String next) {}
 
-    Page browse(String bucket, String path, String cursor);
+    default PaginationStrategy paginationStrategy() { return PaginationStrategy.CACHED; }
+
+    default void scan(String bucket, String path, java.util.function.Consumer<Item> accept) {
+        throw new UnsupportedOperationException("Native listing only");
+    }
+
+    default Page browse(String bucket, String path, String cursor) {
+        return browse(bucket, path, cursor, 100, false);
+    }
+
+    default Page browse(String bucket, String path, String cursor, int limit, boolean refresh) {
+        return DirectoryCache.uncached(this, bucket, path, cursor, limit);
+    }
 
     static boolean valid(String name) {
         return name != null && !name.isBlank() && !name.equals(".") && !name.equals("..")
@@ -53,17 +65,5 @@ public interface StorageBrowser {
         if (path == null || path.isEmpty() || path.length() > 1024 ||
                 !Arrays.stream(path.split("/", -1)).allMatch(StorageBrowser::valid))
             throw ApiException.invalid("Invalid storage path");
-    }
-
-    static Page page(Iterable<Item> items, String cursor) {
-        var sorted = new TreeMap<String,Item>();
-        for (Item item : items) {
-            if (!valid(item.name) || cursor != null && item.name.compareTo(cursor) <= 0) continue;
-            sorted.put(item.name, item);
-            if (sorted.size() > 101) sorted.pollLastEntry();
-        }
-        boolean more = sorted.size() > 100;
-        if (more) sorted.pollLastEntry();
-        return new Page(List.copyOf(sorted.values()), more ? sorted.lastKey() : null);
     }
 }

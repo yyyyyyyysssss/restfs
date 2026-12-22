@@ -1,5 +1,6 @@
 package io.restfs.upload;
 
+import com.baomidou.mybatisplus.annotation.DbType;
 import io.restfs.auth.Access;
 import io.restfs.file.FileVisibility;
 
@@ -46,6 +47,10 @@ import static io.restfs.upload.UploadStatus.*;
 @Service
 @RequiredArgsConstructor
 public class UploadService {
+    // SQLite obtains the writer lock at BEGIN IMMEDIATE instead of SELECT FOR UPDATE.
+    @Value("${restfs.db.type:mysql}")
+    private DbType dbType;
+
     private final UploadSessionMapper sessions;
     private final UploadPartMapper parts;
     private final StorageRegistry registry;
@@ -314,7 +319,7 @@ public class UploadService {
     private UploadSession lookup(String uploadId, boolean forUpdate) {
         if (uploadId.length() != 22) throw ApiException.missing("Upload");
         return require(sessions.selectOne(Wrappers.lambdaQuery(UploadSession.class)
-                .eq(UploadSession::getUploadId, uploadId).last(forUpdate, "FOR UPDATE")));
+                .eq(UploadSession::getUploadId, uploadId).last(forUpdate && dbType != DbType.SQLITE, "FOR UPDATE")));
     }
 
     private void save(UploadSession task) {
@@ -357,7 +362,7 @@ public class UploadService {
         };
         return new Progress(task.getUploadId(), task.getBucketName(), task.getStorageId(), task.getStatus(),
                 task.getTotalParts(), task.getTotalSize(), task.getUploadedBytes(), numbers,
-                task.getFileObjectId() == null ? null : FileMetadata.from(files.getByObjectId(task.getFileObjectId()), files),
+                files.findReadyByObjectId(task.getFileObjectId()).map(file -> FileMetadata.from(file, files)).orElse(null),
                 task.getExpiresAt().toInstant(ZoneOffset.UTC), task.getPartSize(), task.getOriginalName(),
                 task.getContentType(), task.getExpectedChecksum(), error);
     }
@@ -621,13 +626,17 @@ public class UploadService {
             }
             if (expired && state != EXPIRING && current.getExpiresAt().isAfter(now())) return null;
             if (expired && state == UPLOADING && current.getUploadedParts().equals(current.getTotalParts())) return null;
+            // Fence late commits before releasing the session lock. Only storage cleanup
+            // must wait for active writers, which UploadCleanupJob revisits.
+            if (state != ABORTING && state != EXPIRING) {
+                current.setStatus(expired ? EXPIRING : ABORTING);
+                save(current);
+            }
             if (parts.selectCount(Wrappers.lambdaQuery(UploadPart.class)
                     .eq(UploadPart::getTaskId, current.getId()).eq(UploadPart::getStatus, PartStatus.WRITING)
                     .gt(UploadPart::getLeaseUntil, now())) > 0) {
-                throw ApiException.conflict("Part write in progress");
+                return null;
             }
-            if (state != ABORTING && state != EXPIRING) current.setStatus(expired ? EXPIRING : ABORTING);
-            save(current);
             return current;
         });
         if (task == null) return;

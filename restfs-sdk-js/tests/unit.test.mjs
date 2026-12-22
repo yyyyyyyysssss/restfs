@@ -6,6 +6,71 @@ import { Http } from '../dist/http.js';
 
 const endpoint = 'https://example.invalid';
 
+test('pause stops pending parts but cannot block automatic merge', {timeout:3000}, async t => {
+  const client = new RestFsClient({endpoint, appToken:()=>'token', parallelism:1, partSize:1});
+  const file = new File(['ab'],'sample');
+  const phases = [];
+  let sent = 0, polls = 0;
+  const session = {uploadId:'a'.repeat(22), filename:file.name, totalSize:2, totalParts:2,
+    uploadedParts:[], uploadedBytes:0, partSize:1, status:'PENDING'};
+  t.mock.method(client.http,'request',async (method,path) => {
+    if (path === '/upload-capabilities') return {maxFileSize:10,maxParts:10,maxPartSize:10,
+      defaultStorageId:'local',storages:[{storageId:'local',minPartSize:1}]};
+    if (method === 'POST') return session;
+    if (method === 'PUT') {
+      if (++sent === 1) {
+        task.pause();
+        setImmediate(() => {
+          assert.equal(sent,1);
+          assert.equal(phases.at(-1),'PAUSED');
+          task.resume();
+        });
+      } else {
+        assert.equal(task.canPause,false);
+        task.pause();
+      }
+      return;
+    }
+    return ++polls === 1 ? {status:'MERGING'} : {status:'COMPLETED',file:{id:'done'}};
+  });
+  const task = client.startUpload(file,{mode:'MULTIPART',onProgress:p=>phases.push(p.phase)});
+  assert.equal((await task.result).id,'done');
+  assert.equal(sent,2);
+  assert.equal(phases.filter(p=>p==='PAUSED').length,1);
+  assert.deepEqual(phases.slice(-2),['MERGING','COMPLETED']);
+  assert.deepEqual(await client.listPendingUploads(),[]);
+});
+
+test('cancel after resume fences a pending write without waiting for its response', {timeout:3000}, async t => {
+  const client = new RestFsClient({endpoint, appToken:()=>'token', parallelism:1, partSize:1});
+  const uploadId = 'b'.repeat(22);
+  let release, started;
+  const writing = new Promise(resolve => { started = resolve; });
+  const response = new Promise(resolve => { release = resolve; });
+  const calls = [];
+  t.mock.method(client.http,'request',async (method,path) => {
+    if (path === '/upload-capabilities') return {maxFileSize:10,maxParts:10,maxPartSize:10,
+      defaultStorageId:'local',storages:[{storageId:'local',minPartSize:1}]};
+    calls.push(method);
+    if (method === 'POST') return {uploadId,filename:'sample',totalSize:2,totalParts:2,
+      uploadedParts:[],uploadedBytes:0,partSize:1,status:'PENDING'};
+    if (method === 'PUT') {
+      started();
+      await response;
+    }
+  });
+  const task = client.startUpload(new File(['ab'],'sample'),{mode:'MULTIPART'});
+  await writing;
+  task.pause();
+  task.resume();
+  await task.cancel();
+  assert.deepEqual(calls,['POST','PUT','DELETE']);
+  release();
+  await assert.rejects(task.result,{code:'CANCELED'});
+  assert.deepEqual(await client.listPendingUploads(),[]);
+  assert.equal(calls.length,3);
+});
+
 test('rejects invalid endpoint and concurrency', () => {
   assert.throws(() => new RestFsClient({endpoint,parallelism:0}));
   assert.throws(() => new RestFsClient({endpoint:'file:///tmp/'}));

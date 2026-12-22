@@ -22,7 +22,7 @@ const port = async () => {
 const base = 'http://127.0.0.1:' + await port();
 const origin = 'http://127.0.0.1:' + await port();
 function classpath(module, jar) {
-  const cp = [jar, readFileSync(module+'/target/classpath.txt','utf8').trim()].join(delimiter);
+  const cp = [jar, readFileSync(module+(module==='restfs-server'?'/target':'/build')+'/classpath.txt','utf8').trim()].join(delimiter);
   const file = dir+'/'+module+'.args';
   writeFileSync(file, '-cp "' + cp.replaceAll('\\','/') + '"');
   return '@'+file;
@@ -45,10 +45,10 @@ try {
     body:JSON.stringify({appName:'Integration',permissions:['READ','UPLOAD','CHECK','GRANT','DELETE','SIGN','PUBLIC']})});
   if(!response.ok) throw Error('Registration failed '+response.status);
   const credentials = await response.json();
-  const proc = spawn(java,[classpath('restfs-sdk-java',process.env.SDK_JAR || 'restfs-sdk-java/target/restfs-sdk-java-0.1.0.jar'),
-    'restfs-sdk-java/src/test/java/ClientIT.java',base,dir],{stdio:'inherit',windowsHide:true,
+  const proc = spawn(java,[classpath('restfs-sdk-kotlin',process.env.SDK_JAR || 'restfs-sdk-kotlin/build/libs/restfs-sdk-kotlin-jvm-0.1.0.jar'),
+    'io.restfs.sdk.ClientITKt',base,dir],{stdio:'inherit',windowsHide:true,
     env:{...process.env,SDK_ID:credentials.appId, SDK_SECRET:credentials.appSecret}});
-  if((await once(proc,'exit'))[0]!==0) throw Error('Java integration failed');
+  if((await once(proc,'exit'))[0]!==0) throw Error('Kotlin integration failed');
   if (!process.argv.includes('--java-only')) {
     const { run } = await import('../restfs-sdk-js/tests/integration.mjs');
     await run({base,origin,credentials,dir});

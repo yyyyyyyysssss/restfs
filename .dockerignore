@@ -22,8 +22,6 @@
 !package.json
 !package-lock.json
 !deploy/
-!deploy/sql/
-!deploy/sql/schema.sql
 **/node_modules
 **/target
 **/dist

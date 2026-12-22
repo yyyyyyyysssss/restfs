@@ -24,6 +24,7 @@ public final class StorageRegistry {
     private record Entry(Input input, ManagedStorage provider) {}
     private record Snapshot(String primary, Map<String,Entry> entries, Map<String,List<String>> buckets) {}
     private volatile Snapshot state;
+    private final DirectoryCache directories = new DirectoryCache();
     private final StorageFactory factory;
     private final StorageInstanceMapper instances;
     private final TransactionTemplate tx;
@@ -69,7 +70,7 @@ public final class StorageRegistry {
             var type = row.getStorageType();
             var settings = decode(id, type, row.getConfigCiphertext());
             var input = new Input(id, row.getName(), type, settings, row.getVersion());
-            var client = row.getEnabled() ? new ManagedStorage(factory.create(id, type, settings)) : null;
+            var client = row.getEnabled() ? new ManagedStorage(factory.create(id, type, settings), directories) : null;
             entries.put(id, new Entry(input, client));
             if (row.getIsDefault()) defaults.add(id);
         }
@@ -145,11 +146,12 @@ public final class StorageRegistry {
 
     private void checkRemovedBuckets(Input old, Input next) {
         var removed = new HashSet<>(old.config.buckets());
-        removed.removeAll(next.config.buckets());
+        removed.removeIf(key -> next.config.buckets().contains(key)
+                && old.config.folder(key).equals(next.config.folder(key)));
         if (removed.isEmpty()) return;
         String used = instances.referencedBucket(old.storageId, removed);
         if (used != null)
-            throw ApiException.conflict("Bucket " + used + " is referenced by files, upload sessions or applications");
+            throw ApiException.conflict("Storage space is referenced by files, upload sessions or applications");
     }
 
     void test(Input input) {
@@ -176,7 +178,7 @@ public final class StorageRegistry {
                     check(instances.configure(i.storageId, input.version, i.name, encrypted));
                 });
             }
-            replace(i, enabled ? new ManagedStorage(client) : null);
+            replace(i, enabled ? new ManagedStorage(client, directories) : null);
             if (enabled) client = null;
         } finally { if (client != null) client.close(); }
     }
@@ -215,7 +217,7 @@ public final class StorageRegistry {
                 try {
                     if (enable) factory.probe(client, i.config);
                     check(instances.setEnabled(id, version, enable));
-                    replace(new Input(id, i.name, i.type, i.config, version + 1), enable ? new ManagedStorage(client) : null);
+                    replace(new Input(id, i.name, i.type, i.config, version + 1), enable ? new ManagedStorage(client, directories) : null);
                     client = null;
                 } finally { if (client != null) client.close(); }
             }

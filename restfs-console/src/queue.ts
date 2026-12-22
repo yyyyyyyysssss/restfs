@@ -4,6 +4,7 @@ import {
   type UploadTask,
   type UploadCheckpoint,
   type UploadProgress,
+  type Session as UploadSession,
   type StorageId,
   type Visibility,
 } from '@restfs/sdk'
@@ -140,6 +141,7 @@ async function direct(j: Job, dest: Direct) {
 }
 
 async function transfer(j: Job) {
+  let task: UploadTask | undefined
   active++
   running.add(j.key)
   patch(j.key, { phase: 'PREPARING', error: undefined })
@@ -149,24 +151,28 @@ async function transfer(j: Job) {
     const options = {
       storageId:j.target.storageId, bucket:j.target.bucket,
       visibility:j.target.visibility, deduplicate:j.target.deduplicate,
-      onProgress: (progress: UploadProgress) => patch(j.key, { progress, phase: progress.phase }),
+      onProgress: (progress: UploadProgress) => {
+        if (progress.phase !== 'CANCELED' && find(j.key)?.task === task)
+          patch(j.key, { progress, phase: progress.phase })
+      },
     }
-    const task = j.cp
+    task = j.cp
       ? await sdk.startResumeUpload(j.cp.uploadId, j.file!, options)
       : sdk.startUpload(j.file!, options)
-    if (!find(j.key) || find(j.key)?.phase === 'CANCELED') {
+    if (!find(j.key) || ['CANCELED', 'CANCELING'].includes(find(j.key)!.phase)) {
       await task.cancel()
       return
     }
     patch(j.key, { task })
     const file = await task.result
+    if (find(j.key)?.task !== task) return
     patch(j.key, { phase: 'COMPLETED', fileId: file.id, file: undefined, task: undefined, cp: undefined })
     clearTimeout(refreshTimer)
     refreshTimer = window.setTimeout(() => invalidate('files', 'uploads', 'overview'), 400)
   } catch (e) {
-    const task = find(j.key)?.task
+    if (find(j.key)?.task !== task) return
     const cp = j.target.mode === 'DIRECT' ? undefined : (await client(j.target.appId).listPendingUploads()).find((x) => x.uploadId === task?.uploadId)
-    if (find(j.key)?.phase !== 'CANCELED')
+    if (find(j.key)?.task === task && find(j.key)?.phase !== 'CANCELED')
       patch(j.key, { phase: 'FAILED', request:undefined, task: undefined, cp: cp || j.cp, error: (e as Error).message })
   } finally {
     active--
@@ -189,31 +195,61 @@ export function add(files: File[], target: Target, folders?: Map<File,string>) {
   }))
   schedule()
 }
+async function syncUpload(key: string, sdk: RestFsClient, uploadId: string,
+                          deadline = Date.now() + (sdk.options.mergeTimeoutMs ?? 600000)) {
+  const session = await api<UploadSession>('uploads/' + uploadId)
+  if (!find(key)) return true
+  const { status, uploadedParts, totalParts } = session
+  if (['COMPLETED', 'ABORTING', 'ABORTED', 'EXPIRING', 'EXPIRED'].includes(status)) {
+    await sdk.checkpoints.remove(uploadId)
+    patch(key, { phase: status === 'COMPLETED' ? 'COMPLETED' : 'CANCELED',
+      fileId: session.file?.id, cp: undefined, task: undefined, file: undefined, progress: undefined, error: undefined })
+    if (status === 'COMPLETED') invalidate('files', 'uploads', 'overview')
+    return true
+  }
+  if (['MERGING', 'RECOVERING'].includes(status) ||
+      (status === 'UPLOADING' && uploadedParts.length === totalParts)) {
+    if (Date.now() >= deadline) throw Error(tr('合并超时，请刷新查看进度', 'Merge timed out. Refresh to check progress.'))
+    patch(key, { phase: 'MERGING', task: undefined, error: undefined })
+    window.setTimeout(() => {
+      if (find(key)?.phase === 'MERGING') void checkPending(key, sdk, uploadId, deadline)
+    }, 2000)
+    return true
+  }
+  return false
+}
+
+async function checkPending(key: string, sdk: RestFsClient, uploadId: string, deadline?: number) {
+  try {
+    if (!await syncUpload(key, sdk, uploadId, deadline)) patch(key, { phase: 'RESTORE' })
+  } catch (e) {
+    patch(key, { phase: 'FAILED', error: (e as Error).message })
+  }
+}
+
 export async function restore(appId: string) {
-  const pending = await client(appId).listPendingUploads()
-  queue.setState((s) => ({
-    jobs: [
-      ...s.jobs,
-      ...pending
-        .filter(
-          (cp) => !s.jobs.some((j) => j.cp?.uploadId === cp.uploadId || j.task?.uploadId === cp.uploadId),
-        )
-        .map((cp) => ({
-          key: String(++sequence),
-          cp,
-          phase: 'RESTORE',
-          name: cp.filename,
-          target: {
-            mode: 'MANAGED' as const,
-            appId,
-            bucket: cp.bucket,
-            storageId: cp.storageId,
-            visibility: cp.visibility || ('PRIVATE' as Visibility),
-            deduplicate: false,
-          },
-        })),
-    ],
-  }))
+  const sdk = client(appId)
+  const pending = await sdk.listPendingUploads()
+  const { jobs } = queue.getState()
+  const added = pending
+    .filter(cp => !jobs.some(j => j.cp?.uploadId === cp.uploadId || j.task?.uploadId === cp.uploadId))
+    .map(cp => ({
+      key: String(++sequence),
+      cp,
+      phase: 'CHECKING',
+      name: cp.filename,
+      target: {
+        mode: 'MANAGED' as const,
+        appId,
+        bucket: cp.bucket,
+        storageId: cp.storageId,
+        visibility: cp.visibility ?? 'PRIVATE' as const,
+        deduplicate: false,
+      },
+    }))
+  if (!added.length) return
+  queue.setState({ jobs: [...jobs, ...added] })
+  await Promise.all(added.map(j => checkPending(j.key, sdk, j.cp.uploadId)))
 }
 export async function control(j: Job, action: string, file?: File) {
   if (action === 'pause') {
@@ -224,10 +260,23 @@ export async function control(j: Job, action: string, file?: File) {
     else if (j.phase === 'WAITING') patch(j.key, { phase: 'PAUSED' })
   } else if (action === 'cancel') {
     if (j.request) j.request.abort()
-    else if (j.task) await j.task.cancel()
-    else if (j.cp && j.target.mode === 'MANAGED') {
-      await api('uploads/' + j.cp.uploadId, undefined, 'DELETE')
-      await client(j.target.appId).checkpoints.remove(j.cp.uploadId)
+    else if (j.target.mode === 'MANAGED') {
+      const sdk = client(j.target.appId)
+      const id = j.task?.uploadId ?? j.cp?.uploadId
+      patch(j.key, { phase: 'CANCELING', task: undefined })
+      try {
+        if (j.task) await j.task.cancel()
+        else if (id) {
+          await api('uploads/' + id, undefined, 'DELETE')
+          await sdk.checkpoints.remove(id)
+        }
+      } catch (e) {
+        // The last part can finish while cancellation is in flight.
+        if (id && await syncUpload(j.key, sdk, id).catch(() => false)) return
+        const cp = id ? (await sdk.listPendingUploads()).find(x => x.uploadId === id) : j.cp
+        patch(j.key, { phase: 'FAILED', cp, error: (e as Error).message })
+        throw e
+      }
     }
     patch(j.key, { phase: 'CANCELED', request:undefined, file: undefined, task: undefined, cp: undefined })
   } else if (j.task) {
@@ -252,6 +301,8 @@ export const phases = (): Record<string, string> => ({
   COMPLETED: tr('已完成', 'Completed'),
   FAILED: tr('失败', 'Failed'),
   CANCELED: tr('已取消', 'Canceled'),
+  CANCELING: tr('取消中', 'Canceling'),
   PAUSED: tr('已暂停', 'Paused'),
   RESTORE: tr('重新选择原文件', 'Reselect original file'),
+  CHECKING: tr('检查上传进度', 'Checking upload status'),
 })

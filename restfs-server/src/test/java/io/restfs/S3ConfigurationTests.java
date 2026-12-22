@@ -363,6 +363,7 @@ class S3ConfigurationTests {
                                 + "</ListBucketResult>";
                     }
                 } else if (method.equals("POST") && query.contains("delete")) {
+                    if (request.contains("<Key>lost-delete-")) return;
                     body = request.contains("<Key>partial</Key>")
                             ? "<DeleteResult><Error><Key>partial</Key><Code>AccessDenied</Code></Error></DeleteResult>"
                             : "<DeleteResult/>";
@@ -406,6 +407,7 @@ class S3ConfigurationTests {
                         };
                     } else body = multipartObject && !shortRead ? MERGED : "abc";
                 } else if (method.equals("DELETE")) {
+                    if (uri.getPath().startsWith("/test-bucket/lost-delete")) return;
                     code = 204;
                 } else code = 400;
                 byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
@@ -421,6 +423,25 @@ class S3ConfigurationTests {
     static void shutdown() throws IOException {
         if (ssh != null) ssh.stop(true);
         if (server != null) server.stop(0);
+    }
+
+    @Test
+    void retryInterruptedManagedDeleteWithBatch(@Autowired StorageRegistry registry) {
+        var storage = registry.require("S3");
+        int start = calls.size();
+        storage.delete(new ObjectKey("test-bucket", "lost-delete"));
+        assertTrue(calls.get(start).startsWith("DELETE /test-bucket/lost-delete "));
+        assertTrue(calls.getLast().contains("<Key>lost-delete</Key>"));
+    }
+
+    @Test
+    void ambiguousDeleteRequiresConfirmedAbsence(@Autowired StorageRegistry registry) {
+        var storage = registry.require("S3");
+        storage.delete(new ObjectKey("test-bucket", "lost-delete-absent"));
+        assertTrue(calls.getLast().startsWith("HEAD /test-bucket/lost-delete-absent "));
+        assertThrows(io.restfs.storage.StorageException.class,
+                () -> storage.delete(new ObjectKey("test-bucket", "lost-delete-present")));
+        assertTrue(calls.getLast().startsWith("HEAD /test-bucket/lost-delete-present "));
     }
 
     @Test

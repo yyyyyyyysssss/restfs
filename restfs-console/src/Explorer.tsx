@@ -2,12 +2,12 @@ import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Alert, App, Button, Dropdown, Empty, Select, Spin, type MenuProps } from 'antd'
 import { ArrowUp, AudioLines, ChevronRight, Download, FileText, Folder, HardDrive, Play, RefreshCw, Trash2, Upload, FolderPlus, FolderUp, Ellipsis, Pencil, Info, LayoutGrid, Columns3, List, ArrowDownUp, Check } from 'lucide-react'
-import { api, bytes, invalidate, tr, useApi, type Application, type Config } from './api'
+import { useQuery } from '@tanstack/react-query'
+import { api, bytes, cache, invalidate, tr, useApi, useDeletion, spaceName, type Instance, type Application, type Config } from './api'
 import { SidePanel, Group, FileSummary, Properties } from './SidePanel'
 import { DetailButton, isMedia, MediaViewer } from './MediaViewer'
 
 type Entry = { name: string; filename: string; directory: boolean; size: number; contentType: string; fileId?: string; reserved: boolean; modifiedAt?: number }
-type Instance = { storageId: string; name: string; type: string; enabled: boolean }
 type Props = { config: Config; apps: Application[]; upload: (folder?: string, directory?: boolean) => void }
 
 function Cover({ item, url }: { item: Entry; url: string }) {
@@ -45,6 +45,8 @@ export function Explorer({ config, apps, upload }: Props) {
   const [query, navigate] = useSearchParams()
   const { data: instances } = useApi<Instance[]>('storages')
   const { id, buckets, bucket, path, active } = directory(config, query)
+  const instance = instances?.find(row => row.storageId === id)
+  const space = spaceName(instance, bucket)
   const segments = path ? path.split('/') : []
   const go = (storageId: string, bucketName: string, folder = '') =>
     navigate({ storageId, bucket: bucketName, path: folder })
@@ -57,32 +59,34 @@ export function Explorer({ config, apps, upload }: Props) {
           const row = instances?.find(i => i.storageId === value)
           return { value, label: row ? row.name + ' · ' + row.type : value }
         })}/>
-      <Select aria-label="Bucket" value={bucket} options={buckets.map(value => ({ value }))}
-        onChange={v => go(id, v)}/>
+      {(buckets.length > 1 || !active) && <Select aria-label={tr('存储空间','Storage space')} value={bucket}
+        options={buckets.map(value => ({ value, label: spaceName(instance, value) }))}
+        onChange={v => go(id, v)}/>}
     </div>
-    {!active ? <Alert type="warning" message={tr('请重新选择可用的实例和存储桶','Choose an enabled storage and bucket')} /> : <>
+    {!active ? <Alert type="warning" message={tr('请重新选择可用的实例和存储空间','Choose an enabled storage and space')} /> : <>
       <div className="line explorer-path">
         <Button aria-label={tr('上级目录','Up')} icon={<ArrowUp size={17}/>} disabled={!path}
           onClick={() => go(id, bucket, segments.slice(0,-1).join('/'))}/>
         <div className="line trail">
-          {[bucket, ...segments].map((name, i) => <span key={i}>
+          {[space, ...segments].map((name, i) => <span key={i}>
             {i > 0 && <ChevronRight size={15}/>}
             <button aria-current={i === segments.length ? 'page' : undefined}
               onClick={() => go(id, bucket, segments.slice(0,i).join('/'))}>{name}</button>
           </span>)}
         </div>
       </div>
-      <Directory key={JSON.stringify([id,bucket,path])} {...{id,bucket,path,apps,upload}}
+      <Directory key={JSON.stringify([id,bucket,path])} {...{id,bucket,space,path,apps,upload}}
         enter={folder => go(id,bucket,folder)} />
     </>}
   </>
 }
 
-function Directory({ id, bucket, path, apps, enter, upload }: {
+function Directory({ id, bucket, space, path, apps, enter, upload }: {
   upload: (folder?: string, directory?: boolean) => void
-  id: string; bucket: string; path: string; apps: Application[]; enter: (folder: string) => void
+  id: string; bucket: string; space: string; path: string; apps: Application[]; enter: (folder: string) => void
 }) {
   const { message, modal } = App.useApp()
+  const startDeletion = useDeletion()
   const [history, pages] = useState<string[]>([])
   const [detail, details] = useState<Entry>()
   const [media, select] = useState<Entry>()
@@ -90,7 +94,22 @@ function Directory({ id, bucket, path, apps, enter, upload }: {
   const base = 'storages/' + id + '/objects'
   const params = new URLSearchParams({ bucket, path })
   if (history.length) params.set('cursor', history[history.length - 1])
-  const { data, isFetching, error, refetch } = useApi<{ items: Entry[]; next?: string; actions:string[] }>(base + '?' + params)
+  const listing = base + '?' + params
+  const forceRefresh = useRef(false)
+  const { data, isFetching, error, refetch } = useQuery({
+    queryKey: [base, listing],
+    queryFn: () => {
+      const refresh = forceRefresh.current
+      forceRefresh.current = false
+      return api<{ items: Entry[]; next?: string; actions:string[] }>(listing + (refresh ? '&refresh=true' : ''))
+    },
+  })
+  function refreshDirectory() {
+    if (isFetching) return
+    void cache.invalidateQueries({ queryKey: [base], refetchType: 'none' })
+    forceRefresh.current = true
+    void refetch()
+  }
   const preferenceKey = 'explorer:' + JSON.stringify([id,bucket,path])
   const [prefs, changePrefs] = useState<{view:string; sort:string; desc:boolean; first:boolean}>(() => {
     const defaults = {view:'masonry',sort:'name',desc:false,first:true}
@@ -135,21 +154,22 @@ function Directory({ id, bucket, path, apps, enter, upload }: {
       title: tr('永久删除文件？', 'Permanently delete file?'),
       content: <div style={{ overflowWrap:'anywhere' }}>
         <b>{item.filename}</b>
-        <p>{id} · {bucket} · {full(item)}</p>
+        <p>{id} · {space} · {full(item)}</p>
         {item.fileId
           ? tr('将删除存储原件、缩略图及文件记录，无法撤销。','The original, thumbnails and file record will be permanently deleted.')
           : tr('将永久删除存储中的原件。若已引用，请先在文件页解除引用。','The original will be permanently deleted. Remove any references in Files first.')}
       </div>,
       okText: tr('永久删除','Delete permanently'), okButtonProps: { danger:true },
       cancelText: tr('取消','Cancel'),
-      onOk: async () => {
-        try {
+      onOk: () => {
+        details(undefined)
+        const key = item.fileId || JSON.stringify([id, bucket, full(item)])
+        startDeletion([key], async () => {
           await api(item.fileId ? 'files/' + item.fileId : base + '?' + query, undefined, 'DELETE')
-          details(undefined)
-          if (data?.items.length === 1 && !data.next && history.length) pages(history.slice(0,-1))
-          invalidate(base, 'files', 'overview')
+          if (data?.items.length === 1 && !data.next && history.length)
+            pages(current => current === history ? history.slice(0,-1) : current)
           message.success(tr('文件已删除','File deleted'))
-        } catch (e) { message.error((e as Error).message) }
+        }, [base])
       },
     })
   }
@@ -266,7 +286,7 @@ function Directory({ id, bucket, path, apps, enter, upload }: {
     ...uploads(path),{type:'divider'},
     {key:'view',label:tr('视图','View'),children:views},
     {key:'sort',label:tr('排序','Sort'),children:sort},
-    {key:'refresh',icon:<RefreshCw size={16}/>,label:tr('刷新','Refresh'),onClick:()=>void refetch()}
+    {key:'refresh',icon:<RefreshCw size={16}/>,label:tr('刷新','Refresh'),onClick:refreshDirectory}
   ]
   function card(item:Entry) {
     const menu:MenuProps['items'] = [
@@ -315,7 +335,7 @@ function Directory({ id, bucket, path, apps, enter, upload }: {
       </Dropdown>
       <Button type="text" title={tr('新建文件夹','New folder')} disabled={!supports('MKDIR')} icon={<FolderPlus size={18}/>} onClick={()=>begin()}/>
       <Button type="primary" icon={<Upload size={16}/>} onClick={()=>upload()}>{tr('上传到此处','Upload here')}</Button>
-      <Button type="text" aria-label={tr('刷新','Refresh')} loading={isFetching} icon={<RefreshCw size={16}/>} onClick={() => void refetch()}/>
+      <Button type="text" aria-label={tr('刷新','Refresh')} loading={isFetching} icon={<RefreshCw size={16}/>} onClick={refreshDirectory}/>
     </div>
     <Dropdown trigger={['contextMenu']} menu={{items:blank}}>
       <div className="directory-space">
@@ -347,8 +367,8 @@ function Directory({ id, bucket, path, apps, enter, upload }: {
       </>}>
       {detail && <>
         <FileSummary name={detail.filename} type={detail.contentType} size={detail.size}/>
-        <Group title={tr('存储位置','Storage location')}>
-          <Properties rows={{[tr('存储实例','Storage')]:id, Bucket:bucket}}/>
+        <Group title={tr('存储空间','Storage space')}>
+          <Properties rows={{[tr('存储实例','Storage')]:id, [tr('空间','Space')]:space}}/>
           <Properties technical rows={{
             [tr('实际路径','Path')]:full(detail),
             ...(detail.fileId ? {'File ID':detail.fileId} : {}),

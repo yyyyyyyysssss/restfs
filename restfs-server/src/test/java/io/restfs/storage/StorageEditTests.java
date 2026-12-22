@@ -54,6 +54,10 @@ class StorageEditTests {
             assertEquals(List.of("videos", "photos"), registry.bucketMap().get("LOCAL"));
             db.update("INSERT INTO app_storage VALUES ('app','LOCAL','photos','Photos',0)");
             assertThrows(ApiException.class, () -> registry.save(local(2, "videos")));
+            var moved = json.convertValue(Map.of("buckets", List.of("photos"),
+                    "folders", Map.of("photos", "新目录")), StorageFactory.Settings.class);
+            assertThrows(ApiException.class, () -> registry.save(
+                    new StorageRegistry.Input("LOCAL", "Local", StorageType.LOCAL, moved, 2L)));
             assertEquals(2L, registry.list().getFirst().version());
             assertEquals(List.of("videos", "photos"), registry.bucketMap().get("LOCAL"));
             registry.save(local(2, "photos"));

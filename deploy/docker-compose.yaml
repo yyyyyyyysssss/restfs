@@ -1,0 +1,48 @@
+name: restfs
+services:
+  restfs:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    stop_grace_period: 120s
+    depends_on:
+      mysql: {condition: service_healthy, required: false}
+    ports: ["127.0.0.1:${RESTFS_PORT:-9097}:9097"]
+    volumes:
+      - objects:/data/objects
+      - state:/data/state
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # No configuration: SQLite. Existing DB_HOST/DB_PASSWORD implies MySQL.
+      RESTFS_DB_TYPE: ${RESTFS_DB_TYPE:-}
+      RESTFS_MASTER_KEY: ${RESTFS_MASTER_KEY:-}
+      RESTFS_ADMIN_TOKEN: ${RESTFS_ADMIN_TOKEN:-}
+      RESTFS_PUBLIC_URL: ${RESTFS_PUBLIC_URL:-http://localhost:${RESTFS_PORT:-9097}}
+      DB_HOST: ${DB_HOST:-}
+      DB_NAME: ${DB_NAME:-restfs}
+      DB_USERNAME: ${DB_USERNAME:-restfs}
+      DB_PASSWORD: ${DB_PASSWORD:-}
+  mysql:
+    profiles: [mysql]
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+      MYSQL_DATABASE: ${DB_NAME:-restfs}
+      MYSQL_USER: ${DB_USERNAME:-restfs}
+      MYSQL_PASSWORD: ${DB_PASSWORD:-}
+      TZ: UTC
+    healthcheck:
+      test: ["CMD-SHELL", 'MYSQL_PWD="$$MYSQL_PASSWORD" mysql -h127.0.0.1 -u"$$MYSQL_USER" "$$MYSQL_DATABASE" -e "SELECT 1"']
+      interval: 5s
+      timeout: 4s
+      retries: 30
+    volumes: [mysql:/var/lib/mysql]
+
+volumes:
+  objects: {}
+  state: {}
+  mysql: {}

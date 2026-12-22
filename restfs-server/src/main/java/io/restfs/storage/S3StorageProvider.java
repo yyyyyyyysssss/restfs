@@ -57,10 +57,12 @@ public class S3StorageProvider implements StorageProvider {
         });
     }
 
-    @Override public Page browse(String bucket, String path, String cursor) {
+    @Override public PaginationStrategy paginationStrategy() { return PaginationStrategy.NATIVE; }
+
+    @Override public Page browse(String bucket, String path, String cursor, int limit, boolean refresh) {
         String prefix = path.isEmpty() ? "" : path + "/";
         var result = call(() -> client.listObjectsV2(b -> b.bucket(bucket).prefix(prefix)
-                .delimiter("/").maxKeys(100).continuationToken(cursor)));
+                .delimiter("/").maxKeys(limit).continuationToken(cursor)));
         var entries = new java.util.ArrayList<Item>();
         result.commonPrefixes().forEach(dir -> entries.add(new Item(
                 dir.prefix().substring(prefix.length(), dir.prefix().length() - 1), true, 0)));
@@ -274,7 +276,7 @@ public class S3StorageProvider implements StorageProvider {
 
     @Override
     public void deleteWithVariants(ObjectKey original, Set<String> names) {
-        call(() -> {
+        call("DeleteObject with thumbnails", () -> {
             var found = new java.util.HashSet<String>();
             try {
                 var pages = client.listObjectsV2Paginator(b -> b.bucket(original.bucket())
@@ -292,22 +294,56 @@ public class S3StorageProvider implements StorageProvider {
                 return null;
             }
             found.add(original.key());
-            var objects = found.stream().map(name -> ObjectIdentifier.builder().key(name).build()).toList();
             try {
-                var result = client.deleteObjects(b -> b.bucket(original.bucket())
-                        .delete(d -> d.objects(objects).quiet(true)));
-                if (!result.errors().isEmpty()) throw new StorageException("S3 batch deletion failed: "
-                        + result.errors().getFirst().code());
+                deleteBatch(original.bucket(), found);
             } catch (S3Exception ex) {
-                if (ex.statusCode() != 405 && ex.statusCode() != 501) throw ex;
-                for (String name : found) delete(new ObjectKey(original.bucket(), name));
+                String code = ex.awsErrorDetails() == null ? "" : ex.awsErrorDetails().errorCode();
+                if (ex.statusCode() != 405 && ex.statusCode() != 501 &&
+                        !"MissingContentMD5".equals(code) && !"InvalidDigest".equals(code)) throw ex;
+                for (String name : found) deleteOne(original.bucket(), name);
             }
             return null;
         });
     }
 
+    private void deleteBatch(String bucket, Set<String> names) {
+        var objects = names.stream().map(name -> ObjectIdentifier.builder().key(name).build()).toList();
+        var result = client.deleteObjects(b -> b.bucket(bucket)
+                .delete(d -> d.objects(objects).quiet(true)));
+        if (!result.errors().isEmpty()) throw new StorageException("S3 batch deletion failed: "
+                + result.errors().getFirst().code());
+    }
+
+    private void deleteOne(String bucket, String name) {
+        client.deleteObject(b -> b.bucket(bucket).key(name));
+    }
+
     @Override
     public void delete(ObjectKey key) {
-        call(() -> client.deleteObject(b -> b.bucket(key.bucket()).key(key.readKey())));
+        call("DeleteObject", () -> {
+            try {
+                deleteOne(key.bucket(), key.readKey());
+            } catch (SdkClientException ex) {
+                // Only generated keys are safe to retry after an ambiguous response.
+                if (key.externalPath() != null) throw ex;
+                log.warn("S3 DeleteObject failed ({}), retrying via DeleteObjects", ex.getClass().getSimpleName());
+                try {
+                    deleteBatch(key.bucket(), Set.of(key.key()));
+                } catch (SdkClientException retry) {
+                    // A lost response does not tell us whether the object was removed.
+                    retry.addSuppressed(ex);
+                    try {
+                        if (stat(key).isEmpty()) return null;
+                    } catch (StorageException check) {
+                        retry.addSuppressed(check);
+                    }
+                    throw new StorageException("S3 DeleteObjects retry could not confirm deletion", retry);
+                } catch (SdkException | StorageException retry) {
+                    retry.addSuppressed(ex);
+                    throw retry;
+                }
+            }
+            return null;
+        });
     }
 }

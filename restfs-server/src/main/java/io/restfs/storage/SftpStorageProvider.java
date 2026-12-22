@@ -28,6 +28,7 @@ import java.security.DigestOutputStream;
 import java.util.HexFormat;
 import org.apache.commons.codec.digest.DigestUtils;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.Optional;
 import java.util.function.Supplier;
@@ -38,6 +39,7 @@ public class SftpStorageProvider extends StagedStorageProvider {
     private final GenericObjectPool<Connection> pool;
     private final String host, username, password, root;
     private final int port;
+    private final Map<String, String> folders;
 
     public SftpStorageProvider(String host, int port,
                                String username, String password,
@@ -45,7 +47,13 @@ public class SftpStorageProvider extends StagedStorageProvider {
                                int maxTotal,
                                int maxIdle,
                                int minIdle, Path stagingRoot) {
+        this(host, port, username, password, fingerprint, root, maxTotal, maxIdle, minIdle, stagingRoot, Map.of());
+    }
+
+    SftpStorageProvider(String host, int port, String username, String password, String fingerprint,
+                        String root, int maxTotal, int maxIdle, int minIdle, Path stagingRoot, Map<String, String> folders) {
         super(stagingRoot);
+        this.folders = folders;
         if (host.isBlank() || username.isBlank() || password.isEmpty() || port < 1 || port > 65535
                 || !fingerprint.matches("SHA256:[A-Za-z0-9+/]{43}") || !root.startsWith("/") || root.contains("..")) {
             throw new IllegalArgumentException("Invalid SFTP connection, host fingerprint or absolute root");
@@ -180,9 +188,14 @@ public class SftpStorageProvider extends StagedStorageProvider {
         });
     }
 
+    private String folder(String bucket) {
+        String name = folders.getOrDefault(bucket, bucket);
+        return name.isEmpty() ? root : root + "/" + name;
+    }
+
     private String external(SftpClient sftp, String bucket, String path, boolean dir) throws IOException {
-        String current = root + "/" + bucket;
-        if (!sftp.lstat(current).isDirectory()) throw new IOException("Invalid SFTP bucket");
+        String current = folder(bucket);
+        if (!sftp.lstat(current.isEmpty() ? "/" : current).isDirectory()) throw new IOException("Invalid SFTP bucket");
         if (!path.isEmpty()) {
             StorageBrowser.validate(path);
             String[] names = path.split("/");
@@ -200,7 +213,7 @@ public class SftpStorageProvider extends StagedStorageProvider {
         try {
             execute(sftp -> {
                 if (c.action() == Action.MKDIR) {
-                    if (c.path().isEmpty()) mkdirs(sftp, root + "/" + c.bucket());
+                    if (c.path().isEmpty()) mkdirs(sftp, folder(c.bucket()));
                     sftp.mkdir(external(sftp, c.bucket(), c.path(), true) + "/" + c.name());
                 } else {
                     String source = external(sftp, c.bucket(), c.source(), c.directory());
@@ -218,19 +231,20 @@ public class SftpStorageProvider extends StagedStorageProvider {
         }
     }
 
-    @Override public Page browse(String bucket, String path, String cursor) {
-        return execute(sftp -> {
+    @Override public void scan(String bucket, String path, java.util.function.Consumer<Item> accept) {
+        execute(sftp -> {
             try {
-                var listing = sftp.readDir(external(sftp, bucket, path, true));
+                String directory = external(sftp, bucket, path, true);
+                var listing = sftp.readDir(directory.isEmpty() ? "/" : directory);
                 var items = java.util.stream.StreamSupport.stream(listing.spliterator(), false)
                         .filter(e -> !e.getAttributes().isSymbolicLink())
                         .map(e -> new Item(e.getFilename(), e.getAttributes().isDirectory(), e.getAttributes().getSize(),
                                 e.getAttributes().getModifyTime() == null ? null : e.getAttributes().getModifyTime().toMillis()));
-                return StorageBrowser.page(items::iterator, cursor);
+                items.forEach(accept);
             } catch (SftpException e) {
-                if (missing(e)) return new Page(List.of(), null);
-                throw e;
+                if (!missing(e)) throw e;
             }
+            return null;
         });
     }
 
@@ -240,7 +254,7 @@ public class SftpStorageProvider extends StagedStorageProvider {
 
     private String path(ObjectKey key) {
         String name = key.safeFilename();
-        return root + "/" + key.bucket() + "/" + name.substring(0, 2) + "/" + name.substring(2, 4) + "/" + name;
+        return folder(key.bucket()) + "/" + name.substring(0, 2) + "/" + name.substring(2, 4) + "/" + name;
     }
 
     private static boolean missing(SftpException ex) {
@@ -249,6 +263,7 @@ public class SftpStorageProvider extends StagedStorageProvider {
 
     // Try the leaf first. Only walk up the tree when the parent is absent.
     private static void mkdirs(SftpClient sftp, String dir) throws IOException {
+        if (dir.isEmpty()) return;
         try {
             sftp.mkdir(dir);
         } catch (SftpException ex) {
@@ -279,7 +294,7 @@ public class SftpStorageProvider extends StagedStorageProvider {
     @Override
     public boolean createFile(Destination dest, InputStream data, long size, String contentType) {
         return execute(sftp -> {
-            if (dest.parents() || dest.folder().isEmpty()) mkdirs(sftp, root + "/" + dest.bucket());
+            if (dest.parents() || dest.folder().isEmpty()) mkdirs(sftp, folder(dest.bucket()));
             if (dest.parents() && !dest.folder().isEmpty()) {
                 String parent = external(sftp, dest.bucket(), "", true);
                 for (String segment : dest.folder().split("/")) {

@@ -1,5 +1,6 @@
 package io.restfs.upload;
 
+import com.baomidou.mybatisplus.annotation.DbType;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import io.restfs.storage.Buckets;
 import io.restfs.storage.StorageRegistry;
@@ -19,6 +20,10 @@ import static io.restfs.upload.UploadStatus.*;
 @ConditionalOnProperty(name = "restfs.retention.enabled", matchIfMissing = true)
 @RequiredArgsConstructor
 public class UploadRetentionJob {
+    // SQLite obtains the writer lock at BEGIN IMMEDIATE instead of SELECT FOR UPDATE.
+    @Value("${restfs.db.type:mysql}")
+    private DbType dbType;
+
     private final UploadSessionMapper sessions;
     private final UploadPartMapper parts;
     private final TransactionTemplate tx;
@@ -64,7 +69,8 @@ public class UploadRetentionJob {
                 .eq(UploadSession::getStatus, state).lt(UploadSession::getUpdatedAt, cutoff)
                 .in(UploadSession::getStorageId, registry.ids())
                 .in(UploadSession::getBucketName, buckets.names())
-                .orderByAsc(UploadSession::getUpdatedAt).last("LIMIT " + batch + " FOR UPDATE"))
+                .orderByAsc(UploadSession::getUpdatedAt).last("LIMIT " + batch
+                        + (dbType == DbType.SQLITE ? "" : " FOR UPDATE")))
                 .stream().map(UploadSession::getId).toList();
         if (ids.isEmpty()) return 0;
         parts.delete(Wrappers.lambdaQuery(UploadPart.class).in(UploadPart::getTaskId, ids));

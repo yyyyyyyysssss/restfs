@@ -15,6 +15,7 @@ import java.util.*;
 import static io.restfs.auth.AppRegistry.Permission.*;
 
 @RestController
+@lombok.extern.slf4j.Slf4j
 @RequestMapping("/api/v1/admin")
 @RequiredArgsConstructor
 class ConsoleFiles {
@@ -113,7 +114,10 @@ class ConsoleFiles {
         var failures = new ArrayList<String>();
         for (var id : input.ids()) {
             try { files.delete(id); }
-            catch (RuntimeException ex) { failures.add(id); }
+            catch (RuntimeException ex) {
+                log.warn("Console deletion failed for file {}", id, ex);
+                failures.add(id);
+            }
         }
         return Map.of("failed",failures);
     }

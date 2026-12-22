@@ -20,7 +20,7 @@ import {
   Sun,
   UserRound,
 } from 'lucide-react'
-import { api, cache, prefs, tr, useApi, who, type Application, type Config, type Session } from './api'
+import { api, cache, prefs, tr, useApi, useSpaces, who, type Application, type Config, type Session } from './api'
 import { Art, Brand } from './Art'
 import { Explorer, directory } from './Explorer'
 import { Files } from './Files'
@@ -151,6 +151,7 @@ async function readDrop(entries: FileSystemEntry[]) {
 
 function Workspace() {
   const { data: apps, error } = useApi<Application[]>('apps')
+  const space = useSpaces()
   const { data: config, error: configError } = useApi<Config>('storage-config')
   const location = useLocation(),
     navigate = useNavigate()
@@ -185,10 +186,10 @@ function Workspace() {
     ? { mode:'DIRECT', conflict, storageId:folder.id, bucket:folder.bucket, path:folder.path }
     : managed && current?.status === 'ACTIVE' && enabled && current.permissions.includes('UPLOAD') && current.permissions.includes('GRANT')
       ? { mode:'MANAGED', appId:current.appId, storageId:dest.storageId, bucket:dest.bucket,
-          label:dest.name, visibility:current.defaultVisibility, deduplicate:deduplicate && current.permissions.includes('CHECK') }
+          label:space(dest.storageId,dest.bucket,dest.name), visibility:current.defaultVisibility, deduplicate:deduplicate && current.permissions.includes('CHECK') }
       : undefined
   const hint = !current ? tr('请先选择应用','Select a workspace first') :
-    !enabled ? tr('存储位置不可用，请更换位置','Location unavailable. Select another location.') :
+    !enabled ? tr('存储空间不可用，请选择其他空间','Location unavailable. Select another location.') :
     tr('当前应用未启用上传或授权直传','This workspace cannot upload')
   const chosenTarget = useRef<Target | undefined>(undefined)
   function pick(path?: string, directory = false) {
@@ -333,19 +334,19 @@ function Workspace() {
       <main>
         <div className="line crumb">
           <span className="dot" />
-          <span>{managed ? tr('上传位置', 'Upload to') : tr('我的工作区','Workspace')}</span>
+          <span>{managed ? tr('上传空间', 'Upload to') : tr('我的工作区','Workspace')}</span>
           <span>/</span>
           {managed && current ? locations.length > 1 ?
-            <Select variant="borderless" aria-label={tr('上传位置','Upload to')} value={keyOf(dest)}
+            <Select variant="borderless" aria-label={tr('上传空间','Upload to')} value={keyOf(dest)}
               popupMatchSelectWidth={250} onChange={choose} options={locations.map((l,i) => ({
-                value:keyOf(l), label:l.name + (i === 0 ? tr(' · 应用默认',' · App default') : ''),
+                value:keyOf(l), label:space(l.storageId,l.bucket,l.name) + (i === 0 ? tr(' · 应用默认',' · App default') : ''),
                 disabled:!config.instanceBuckets[l.storageId]?.includes(l.bucket)
-              }))}/> : <b className="ellipsis" title={dest && keyOf(dest)}>{dest?.name}</b>
+              }))}/> : <b className="ellipsis" title={dest && space(dest.storageId,dest.bucket)}>{dest && space(dest.storageId,dest.bucket,dest.name)}</b>
             : <b>{managed ? tr('全部应用','All apps') : nav.find(([route]) => route === location.pathname)?.[1]}</b>}
           {managed && current && !enabled && <small className="danger">{tr('不可用','Unavailable')}</small>}
           {location.pathname === '/' && current && (locations[0]?.storageId !== config.defaultStorageId ||
             locations[0]?.bucket !== config.defaultBucket) &&
-            <Button size="small" type="link" title={config.defaultStorageId + ' / ' + config.defaultBucket}
+            <Button size="small" type="link" title={space(config.defaultStorageId, config.defaultBucket)}
               onClick={() => navigate('/apps', {state:{useSystemDefault:current.appId}})}>
               {tr('使用系统默认','Use system default')}
             </Button>}
@@ -384,7 +385,7 @@ function Workspace() {
         <div className="drop">
           <CloudUpload size={58} />
           {target.mode === 'DIRECT' ? tr('松开上传到此处','Drop into this folder') : tr('松开即可上传','Drop to upload')}
-          <small>{target.mode === 'DIRECT' ? [target.storageId,target.bucket,target.path].filter(Boolean).join(' / ')
+          <small>{target.mode === 'DIRECT' ? [space(target.storageId,target.bucket),target.path].filter(Boolean).join(' / ')
             : current?.appName + ' / ' + dest.name}</small>
           {target.mode === 'MANAGED' && <small>{tr('拖入目录时仅上传文件','Dropped folders are flattened')}</small>}
         </div>

@@ -1,10 +1,11 @@
 import { useNavigate } from 'react-router-dom'
 import { App, Button, Upload, Progress, Tooltip } from 'antd'
 import { ChevronDown, X, Pause, Play, Check, RotateCw, FolderUp } from 'lucide-react'
-import { bytes, Application, prefs, tr, appName } from './api'
+import { bytes, Application, prefs, tr, appName, useSpaces } from './api'
 import { queue, control, phases, showQueue, type Job } from './queue'
 
 export function Transfers({ apps, panel = false }: { apps: Application[]; panel?: boolean }) {
+  const space = useSpaces()
   const app = prefs(s => s.app)
   const navigate = useNavigate()
   function locate(job: Job) {
@@ -21,7 +22,8 @@ export function Transfers({ apps, panel = false }: { apps: Application[]; panel?
   const { message } = App.useApp()
   const doIt = (j: Job, action: string, file?: File) =>
     control(j, action, file).catch((e) => message.error(e.message))
-  const active = jobs.filter((j) => (!j.request || !!j.checksum) && ['WAITING', 'UPLOADING', 'PAUSED', 'PREPARING'].includes(j.phase))
+  const canPause = (j: Job) => j.phase === 'WAITING' || (j.phase === 'UPLOADING' &&
+    (j.target.mode === 'DIRECT' ? !!j.checksum : !!j.task?.canPause))
   return (
     <section className={panel ? 'queue' : 'surface'}>
       <div className="line spaced">
@@ -31,12 +33,12 @@ export function Transfers({ apps, panel = false }: { apps: Application[]; panel?
         {panel && <Button type="text" onClick={() => showQueue(false)} icon={<ChevronDown />} />}
       </div>
       <div className="line queue-actions">
-        <Button size="small" onClick={() => active.forEach((j) => doIt(j, 'pause'))}>
+        <Button size="small" onClick={() => jobs.filter(canPause).forEach((j) => doIt(j, 'pause'))}>
           {tr('全部暂停', 'Pause all')}
         </Button>
         <Button
           size="small"
-          onClick={() => active.filter((j) => j.phase === 'PAUSED').forEach((j) => doIt(j, 'resume'))}
+          onClick={() => jobs.filter((j) => j.phase === 'PAUSED').forEach((j) => doIt(j, 'resume'))}
         >
           {tr('全部继续', 'Resume all')}
         </Button>
@@ -59,7 +61,7 @@ export function Transfers({ apps, panel = false }: { apps: Application[]; panel?
                 ? <button type="button" className="grow ellipsis job-link" title={tr('查看位置','Show location')}
                     onClick={() => locate(j)}>{j.name}</button>
                 : <b className="grow ellipsis">{j.name}</b>}
-              {(!j.request || !!j.checksum) && ['WAITING', 'UPLOADING'].includes(j.phase) && (
+              {canPause(j) && (
                 <Button
                   size="small"
                   type="text"
@@ -91,7 +93,7 @@ export function Transfers({ apps, panel = false }: { apps: Application[]; panel?
               {j.phase === 'COMPLETED' ? (
                 <Check size={18} color="#23ae88" />
               ) : (
-                !['CANCELED', 'MERGING', 'SKIPPED'].includes(j.phase) && (
+                !['CANCELED', 'CANCELING', 'MERGING', 'CHECKING', 'SKIPPED'].includes(j.phase) && (
                   <Button size="small" type="text" onClick={() => doIt(j, 'cancel')} icon={<X size={16} />} />
                 )
               )}
@@ -105,11 +107,13 @@ export function Transfers({ apps, panel = false }: { apps: Application[]; panel?
             <div className="line">
               <small className="grow">
                 <span className="job-target">{j.target.mode === 'DIRECT'
-                  ? [j.target.storageId, j.target.bucket, j.target.path].filter(Boolean).join(' / ')
-                  : appName(apps, j.target.appId) + ' / ' + (j.target.label || j.target.storageId + ' / ' + j.target.bucket)}</span> · {phases()[j.phase]}{' '}
+                  ? [space(j.target.storageId, j.target.bucket), j.target.path].filter(Boolean).join(' / ')
+                  : appName(apps, j.target.appId) + ' / ' + (j.target.label || space(j.target.storageId, j.target.bucket))}</span> · {phases()[j.phase]}{' '}
                 {j.progress && Math.floor(j.progress.percent) + '%'}
               </small>
-              {j.progress && j.phase === 'UPLOADING' && <small>{bytes(j.progress.speed)}/s {j.progress.remainingSeconds ? ' · ' + Math.ceil(j.progress.remainingSeconds) + 's' : ''}</small>}
+              {j.progress && j.phase === 'UPLOADING' && (j.progress.percent >= 100 && j.task?.uploadId
+                ? <small>{tr('存储写入中', 'Writing to storage')} · {j.progress.completedParts}/{j.progress.totalParts}</small>
+                : <small>{bytes(j.progress.speed)}/s {j.progress.remainingSeconds ? ' · ' + Math.ceil(j.progress.remainingSeconds) + 's' : ''}</small>)}
               {j.error && (
                 <Tooltip title={j.error}>
                   <small className="danger ellipsis">{j.error}</small>

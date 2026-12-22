@@ -7,6 +7,5 @@
     <packaging>pom</packaging>
     <modules>
         <module>restfs-server</module>
-        <module>restfs-sdk-java</module>
     </modules>
 </project>

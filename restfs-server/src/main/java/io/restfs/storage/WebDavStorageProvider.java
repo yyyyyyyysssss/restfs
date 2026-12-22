@@ -17,6 +17,10 @@ import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.io.entity.InputStreamEntity;
 import org.apache.hc.core5.util.Timeout;
 
+import javax.xml.stream.XMLInputFactory;
+import javax.xml.stream.XMLStreamConstants;
+import javax.xml.stream.XMLStreamException;
+import javax.xml.stream.XMLStreamReader;
 import java.io.*;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -129,41 +133,68 @@ final class WebDavStorageProvider extends StagedStorageProvider {
         } catch (IOException e) { throw new StorageException(e); }
     }
 
-    @Override public Page browse(String bucket, String path, String cursor) {
+    @Override public void scan(String bucket, String path, java.util.function.Consumer<Item> accept) {
         String relative = path.isEmpty() ? "" : encode(path) + "/";
         var r = propfind(relative, 1);
         try (var response = send(r, 207)) {
-            var factory = javax.xml.parsers.DocumentBuilderFactory.newNSInstance();
-            factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-            factory.setAttribute(javax.xml.XMLConstants.ACCESS_EXTERNAL_DTD, "");
-            factory.setAttribute(javax.xml.XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
-            byte[] xml = response.getEntity().getContent().readNBytes(8 * 1024 * 1024 + 1);
-            if (xml.length > 8 * 1024 * 1024) throw new IOException("WebDAV directory exceeds 8 MiB");
-            var doc = factory.newDocumentBuilder().parse(new ByteArrayInputStream(xml));
-            var nodes = doc.getElementsByTagNameNS("DAV:", "response");
-            var base = URI.create(endpoint + relative);
-            var entries = new ArrayList<Item>();
-            for (int i = 0; i < nodes.getLength(); i++) {
-                var entry = (org.w3c.dom.Element) nodes.item(i);
-                var href = entry.getElementsByTagNameNS("DAV:", "href").item(0);
-                if (href == null) continue;
-                String full = base.resolve(href.getTextContent()).getPath();
-                if (full == null || !full.startsWith(base.getPath())) continue;
-                String name = full.substring(base.getPath().length()).replaceFirst("/+$", "");
-                if (!StorageBrowser.valid(name)) continue;
-                var size = entry.getElementsByTagNameNS("DAV:", "getcontentlength").item(0);
-                boolean directory = full.endsWith("/") || entry.getElementsByTagNameNS("DAV:", "collection").getLength() > 0;
-                var date = entry.getElementsByTagNameNS("DAV:", "getlastmodified").item(0);
-                Long modified = null;
-                if (date != null) try {
-                    modified = java.time.ZonedDateTime.parse(date.getTextContent().strip(),
-                            java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli();
-                } catch (java.time.format.DateTimeParseException ignored) {}
-                entries.add(new Item(name, directory, size == null || size.getTextContent().isBlank()
-                        ? 0 : Long.parseLong(size.getTextContent().strip()), modified));
-            }
-            return StorageBrowser.page(entries, cursor);
+            readDirectory(response.getEntity().getContent(), URI.create(endpoint + relative), accept);
         } catch (Exception e) { throw new StorageException(e); }
+    }
+
+    private static String propertyText(XMLStreamReader reader) throws XMLStreamException {
+        var value = new StringBuilder();
+        while (reader.hasNext()) {
+            int event = reader.next();
+            if (reader.isEndElement()) return value.toString();
+            if (reader.isCharacters()) {
+                if (value.length() + reader.getTextLength() > 16384)
+                    throw new XMLStreamException("WebDAV property too large");
+                value.append(reader.getText());
+            } else if (event != XMLStreamConstants.COMMENT && event != XMLStreamConstants.PROCESSING_INSTRUCTION) {
+                throw new XMLStreamException("Invalid WebDAV property");
+            }
+        }
+        throw new XMLStreamException("Incomplete WebDAV property");
+    }
+
+    static void readDirectory(InputStream input, URI base, java.util.function.Consumer<Item> accept)
+            throws XMLStreamException {
+        var factory = XMLInputFactory.newDefaultFactory();
+        factory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
+        factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
+        var reader = factory.createXMLStreamReader(input);
+        try {
+            String href = null, size = null, date = null;
+            boolean collection = false;
+            while (reader.hasNext()) {
+                int event = reader.next();
+                if (event == XMLStreamConstants.DTD)
+                    throw new XMLStreamException("DTD not allowed");
+                if ((!reader.isStartElement() && !reader.isEndElement()) || !"DAV:".equals(reader.getNamespaceURI())) continue;
+                String tag = reader.getLocalName();
+                if (reader.isStartElement()) {
+                    switch (tag) {
+                        case "response" -> { href = size = date = null; collection = false; }
+                        case "href" -> { if (href == null) href = propertyText(reader); }
+                        case "collection" -> collection = true;
+                        case "getcontentlength" -> size = propertyText(reader).strip();
+                        case "getlastmodified" -> date = propertyText(reader).strip();
+                    }
+                } else if ("response".equals(tag) && href != null) {
+                    String full = base.resolve(href).getPath();
+                    if (full == null || !full.startsWith(base.getPath())) continue;
+                    String name = full.substring(base.getPath().length()).replaceFirst("/+$", "");
+                    if (name.isEmpty() || name.contains("/")) continue;
+                    Long modified = null;
+                    if (date != null) try {
+                        modified = java.time.ZonedDateTime.parse(date,
+                                java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli();
+                    } catch (java.time.format.DateTimeParseException ignored) {}
+                    accept.accept(new Item(name, collection || full.endsWith("/"),
+                            size == null || size.isEmpty() ? 0 : Long.parseLong(size), modified));
+                }
+            }
+        } finally { reader.close(); }
     }
 
     private void directory(HttpClientContext context, String path) {

@@ -1305,6 +1305,24 @@ body:has(dialog.media-viewer[open]) { overflow: hidden; }
   box-shadow: var(--shadow);
 }
 .panel-group:last-child { margin-bottom: 0; }
+.session-parts {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--violet);
+}
+.session-parts summary { cursor: pointer; }
+.session-parts div {
+  margin-top: 8px;
+  max-height: 112px;
+  overflow: auto;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--tint);
+  color: var(--ink);
+  font: 12px/1.7 Consolas, monospace;
+}
 .panel-group h3 {
   font-size: 15px;
   line-height: 22px;

@@ -12,8 +12,7 @@ import org.springframework.stereotype.Component;
 
 import java.io.EOFException;
 import java.io.IOException;
-import java.io.OutputStream;
-import java.security.DigestInputStream;
+import java.io.InputStream;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -30,6 +29,29 @@ public class ChecksumWorker {
     private final FileObjectMapper files;
     private final StorageRegistry registry;
     private final Buckets buckets;
+
+    // The run lock permits only one background read per instance.
+    private static final class Read {
+        final String fileId;
+        volatile boolean cancelled;
+        volatile InputStream stream;
+
+        Read(String fileId) { this.fileId = fileId; }
+    }
+    private volatile Read active;
+
+    void cancel(String fileId) {
+        var read = active;
+        if (read == null || !fileId.equals(read.fileId)) return;
+        read.cancelled = true;
+        var stream = read.stream;
+        if (stream == null) return;
+        try {
+            stream.close(); // An incomplete S3 response is aborted, not drained.
+        } catch (IOException | RuntimeException ex) {
+            log.warn("Failed to close checksum read for {}", fileId, ex);
+        }
+    }
 
     @Value("${restfs.upload.lease:15m}")
     private Duration lease;
@@ -59,29 +81,50 @@ public class ChecksumWorker {
                 .orderByAsc(FileObject::getChecksumDueAt).last("LIMIT " + batch));
         for (var file : due) {
             if (maintenance.stopping()) return;
+            var read = new Read(file.getFileId());
+            active = read;
             try {
-                compute(file);
+                compute(file, read);
             } catch (IOException | RuntimeException ex) {
+                if (read.cancelled) continue;
                 maintenance.count("checksum", "error");
                 log.warn("Checksum will retry after lease expiry for {}", file.getFileId(), ex);
+            } finally {
+                active = null;
             }
         }
     }
 
-    private void compute(FileObject file) throws IOException {
+    private void compute(FileObject file, Read read) throws IOException {
         var until = LocalDateTime.now(ZoneOffset.UTC).plus(lease).truncatedTo(ChronoUnit.MILLIS);
         int claimed = files.update(Wrappers.lambdaUpdate(FileObject.class)
                 .eq(FileObject::getId, file.getId()).eq(FileObject::getStatus, FileStatus.READY)
                 .isNull(FileObject::getChecksum).eq(FileObject::getChecksumDueAt, file.getChecksumDueAt())
                 .set(FileObject::getChecksumDueAt, until));
-        if (claimed == 0) return;
+        if (claimed == 0 || read.cancelled) return;
 
         var digest = DigestUtils.getSha256Digest();
         var storage = registry.require(file.getStorageId());
-        try (var in = new DigestInputStream(storage.openSequential(file.location(), file.getFileSize()), digest)) {
-            if (in.transferTo(OutputStream.nullOutputStream()) != file.getFileSize()) {
-                throw new EOFException("Incomplete checksum read");
+        try (var in = storage.openSequential(file.location(), file.getFileSize())) {
+            read.stream = in;
+            byte[] buffer = new byte[64 * 1024];
+            long size = 0;
+            long checked = System.nanoTime();
+            while (!read.cancelled) {
+                int n = in.read(buffer);
+                if (n < 0) break;
+                digest.update(buffer, 0, n);
+                size += n;
+                // Deletion may have been requested on a different server.
+                if (System.nanoTime() - checked >= Duration.ofSeconds(2).toNanos()) {
+                    if (!files.exists(Wrappers.lambdaQuery(FileObject.class)
+                            .eq(FileObject::getId, file.getId()).eq(FileObject::getStatus, FileStatus.READY)
+                            .eq(FileObject::getChecksumDueAt, until))) return;
+                    checked = System.nanoTime();
+                }
             }
+            if (read.cancelled) return;
+            if (size != file.getFileSize()) throw new EOFException("Incomplete checksum read");
         }
         files.update(Wrappers.lambdaUpdate(FileObject.class)
                 .eq(FileObject::getId, file.getId()).eq(FileObject::getStatus, FileStatus.READY)
