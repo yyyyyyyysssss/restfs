@@ -8,7 +8,15 @@ import javax.crypto.spec.SecretKeySpec
 import kotlinx.serialization.json.*
 
 /** Trusted JVM backends only. The mobile client never needs an application secret. */
-class RestFsBackend(private val config: ClientConfig, private val appId: String, appSecret: String) : AutoCloseable {
+class RestFsBackend @JvmOverloads constructor(
+    private val config: ClientConfig,
+    private val appId: String,
+    appSecret: String,
+    publicEndpoint: String = config.endpoint,
+) : AutoCloseable {
+    private val publicBase = publicEndpoint.trimEnd('/').also {
+        require(it.matches(Regex("""https?://[a-zA-Z0-9.\-:\[\]]+(/[a-zA-Z0-9._~/-]*)?""")))
+    }
     private val encoder = Base64.getUrlEncoder().withoutPadding()
     private val key = SecretKeySpec(Base64.getUrlDecoder().decode(appSecret).also {
         require(it.size == 32 && appId.matches(Regex("[a-zA-Z0-9_-]{1,64}")))
@@ -32,16 +40,18 @@ class RestFsBackend(private val config: ClientConfig, private val appId: String,
         Credential(sign("APP", "restfs-api", issued, 3600) {}, issued + 3600)
     }, null, null)
 
+    @JvmOverloads
     fun signedUrl(request: LinkRequest, seconds: Int = 1800): SignedLink {
         val issued = now()
         val token = sign("DOWNLOAD", "restfs-download", issued, seconds) {
             put("sub", request.fileId)
             put("scope", (request.thumbnail?.name ?: "*") + (request.format?.let { "-" + it.name } ?: ""))
         }
-        return SignedLink(config.endpoint.trimEnd('/') + "/api/v1/signed/" + token + request.query,
+        return SignedLink(publicBase + "/api/v1/signed/" + token + request.query,
             Instant.ofEpochSecond(issued + seconds).toString())
     }
 
+    @JvmOverloads
     fun createUploadGrant(
         subject: String, bucket: String, storageId: String, mode: UploadMode, maxSize: Long,
         grantId: String? = null, uploadId: String? = null, contentType: String? = null,
@@ -56,7 +66,7 @@ class RestFsBackend(private val config: ClientConfig, private val appId: String,
             put("mode", mode.name); put("maxSize", maxSize); put("visibility", visibility.name)
             uploadId?.let { put("uploadId", it) }; contentType?.let { put("contentType", it) }
         }
-        return UploadGrant(token, jti, bucket, storageId, mode, maxSize, Instant.ofEpochSecond(issued + seconds).toString(), uploadId)
+        return UploadGrant(token, jti, bucket, storageId, mode, maxSize, Instant.ofEpochSecond(issued + seconds).toString(), uploadId, visibility)
     }
     override fun close() = client.close()
 }

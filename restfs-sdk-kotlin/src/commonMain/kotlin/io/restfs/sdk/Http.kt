@@ -1,14 +1,24 @@
 package io.restfs.sdk
 
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.time.TimeSource
+import kotlin.time.TimeMark
 import kotlinx.serialization.json.*
 import kotlin.random.Random
 
 internal fun nonce() = Random.nextBytes(16).joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
 internal class Body(val type: String, val chunks: List<ByteArray>)
 internal fun JsonObject.body() = Body("application/json", listOf(toString().encodeToByteArray()))
+internal fun validateFilename(name: String) {
+    require(name.length <= 512 && name.isNotBlank() && name.none { it.isISOControl() || it in "\"/\\" }) {
+        "Invalid filename"
+    }
+}
+
 internal fun form(data: ByteArray, name: String, type: String, fields: Map<String, String> = emptyMap()): Body {
-    require(name.isNotBlank() && name.none { it.isISOControl() || it in "\"/\\" })
+    validateFilename(name)
     require(type.isNotBlank() && type.none { it.isISOControl() })
     val boundary = "restfs-" + nonce()
     val head = buildString {
@@ -23,19 +33,52 @@ internal fun form(data: ByteArray, name: String, type: String, fields: Map<Strin
         listOf(head.encodeToByteArray(), data, "\r\n--$boundary--\r\n".encodeToByteArray()))
 }
 
-class DownloadInfo(val status: Int, val etag: String?, val contentRange: String?, val length: Long?)
+class DownloadInfo(val status: Int, val etag: String?, val contentRange: String?, val length: Long?, val contentType: String? = null)
 internal class Receiver(val start: (DownloadInfo) -> Unit, val write: (ByteArray, Int) -> Unit)
-internal class Response(val status: Int, val text: String)
+internal class Response(val status: Int, val text: String, val retryAfterMs: Long? = null)
 internal class TransportFailure(cause: Throwable) : Exception(cause)
-internal expect class Transport(config: ClientConfig) {
-    suspend fun send(method: String, url: String, headers: Map<String, String>, body: Body?, receiver: Receiver?): Response
-    fun close()
-}
+
+data class RetryEvent(val method: String, val status: Int?, val code: String, val attempt: Int, val delayMs: Long)
 
 internal class Http(val config: ClientConfig) {
     val endpoint = config.endpoint.trimEnd('/')
     private val transport = Transport(config)
     fun close() = transport.close()
+
+    private data class Scope(val storage: String, val bucket: String, val visibility: FileVisibility)
+    private data class Cached(val value: UploadCapabilities, val saved: TimeMark)
+    private val cached = mutableMapOf<Scope?, Cached>()
+    private val capsLock = Mutex()
+
+    suspend fun capabilities(auth: Credentials, grant: UploadAuth? = null, force: Boolean = false): UploadCapabilities {
+        suspend fun fetch() = request(auth, "GET", "/upload-capabilities").capabilities()
+        // One APP per client. A grant restricts visible storage and changes the default visibility.
+        // Never infer a legacy grant's missing scope from another upload.
+        if (config.capabilitiesTtlMs == 0L) return fetch()
+        val scope = grant?.let {
+            auth.get()
+            val r = it.request
+            Scope(r.storageId ?: return fetch(), r.bucket ?: return fetch(), it.grantVisibility ?: return fetch())
+        }
+        return capsLock.withLock {
+            val hit = cached[scope]
+            if (!force && hit != null && hit.saved.elapsedNow().inWholeMilliseconds < config.capabilitiesTtlMs)
+                return@withLock hit.value
+            val result = fetch()
+            if (cached.size >= 64 && scope !in cached) cached.remove(cached.keys.first())
+            cached[scope] = Cached(result, TimeSource.Monotonic.markNow())
+            result
+        }
+    }
+
+    private suspend fun backoff(method: String, status: Int?, code: String, attempt: Int, after: Long? = null) {
+        val base = minOf(8_000L, 500L shl attempt)
+        val wait = maxOf(after ?: 0, base + Random.nextLong(base))
+        config.onRetry?.let { callback ->
+            runCatching { callback(RetryEvent(method, status, code, attempt + 1, wait)) }
+        }
+        delay(wait)
+    }
 
     suspend fun request(
         auth: Credentials, method: String, path: String, body: Body? = null,
@@ -53,7 +96,7 @@ internal class Http(val config: ClientConfig) {
                 transport.send(method, url, outgoing, body, receiver)
             } catch (e: TransportFailure) {
                 if (receiver != null || retries >= config.maxRetries) throw e
-                delay(150L shl retries++)
+                backoff(method, null, "NETWORK", retries++)
                 continue
             }
             if (response.status in 200..299) {
@@ -67,10 +110,11 @@ internal class Http(val config: ClientConfig) {
                 continue
             }
             val retryable = response.status in listOf(429, 502, 503, 504) || code == "UPLOAD_IN_PROGRESS" ||
-                (response.status == 409 && method == "PUT" && error?.opt("message") == "Part write in progress")
+                (response.status == 409 && method == "PUT" && (code == "PART_WRITE_IN_PROGRESS" ||
+                    code == "CONFLICT" && error?.opt("message") in listOf("Part is being written", "Part write in progress")))
             if (!retryable || retries >= config.maxRetries)
                 throw RestFsException(response.status, code, error?.opt("message") ?: code)
-            delay(150L shl retries++)
+            backoff(method, response.status, code, retries++, response.retryAfterMs)
         }
     }
 }

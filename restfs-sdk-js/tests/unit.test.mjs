@@ -88,6 +88,14 @@ test('retry retains key and refreshes only once', async t => {
   assert.deepEqual(attempts.map(x => x.Authorization),['Bearer old','Bearer old','Bearer new']);
   assert.ok(attempts.every(x => x['Idempotency-Key']==='key'));
 });
+test('only a busy part is retried on conflict', async t => {
+  const replies = ['PART_WRITE_IN_PROGRESS', 'CONFLICT'];
+  const fn = t.mock.method(globalThis,'fetch',async () =>
+    Response.json({code:replies.shift(),message:'conflict'},{status:409}));
+  await assert.rejects(new Http(endpoint,3,1000).request('PUT','/uploads/id/parts/1',async ()=>'token'),
+    {code:'CONFLICT'});
+  assert.equal(fn.mock.calls.length,2);
+});
 test('403 is not retried', async t => {
   const fn=t.mock.method(globalThis,'fetch',async () => Response.json({code:'FORBIDDEN'},{status:403}));
   await assert.rejects(new Http(endpoint,3,1000).request('GET','/files',async ()=>'token'),{status:403});

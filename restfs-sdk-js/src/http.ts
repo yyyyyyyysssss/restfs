@@ -101,7 +101,9 @@ export class Http {
           detail.message, Math.max(0, delay || 0));
       } catch (e) {
         tx.signal?.throwIfAborted();
-        const retry = e instanceof RestFsError ? e.code === 'NETWORK' || [429,502,503,504].includes(e.status)
+        const busyPart = e instanceof RestFsError && e.status === 409 && method === 'PUT' &&
+          (e.code === 'PART_WRITE_IN_PROGRESS' || (e.code === 'CONFLICT' && e.message === 'Part is being written'));
+        const retry = e instanceof RestFsError ? busyPart || e.code === 'NETWORK' || [429,502,503,504].includes(e.status)
           : e instanceof TypeError || (e instanceof Error && e.name === 'TimeoutError');
         if (!retry || attempt >= this.retries) throw e;
         tx.progress?.(0);

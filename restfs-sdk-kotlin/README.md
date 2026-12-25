@@ -19,7 +19,7 @@ IMTP Core 可在 Gradle 仓库配置中加入 `mavenLocal()`，并在 `commonMai
 implementation("io.restfs:restfs-sdk-kotlin:0.1.0")
 ```
 
-Android 复用 JVM 变体，使用 Java 17 字节码和 Android API 26 及以上的文件、时间 API。iOS 使用 Ktor Darwin。纯 Java 项目使用 `io.restfs:restfs-sdk-kotlin-jvm:0.1.0`。从旧版 Java 迁移时，将 builder 改为 [BlockingRestFsClient](../examples/java/Upload.java)，数据类属性改用 getter。旧 API 不保证源码或二进制兼容。阻塞式 InputStream 上传会临时落盘，已有文件优先传 Path。
+Android 复用 JVM 变体，使用 Java 17 字节码和 Android API 26 及以上的文件、时间 API。网络层统一使用 Ktor，JVM 和 Android 默认使用 OkHttp，iOS 使用 Darwin。纯 Java 项目使用 `io.restfs:restfs-sdk-kotlin-jvm:0.1.0`。从旧版 Java 迁移时，将 builder 改为 [BlockingRestFsClient](../examples/java/Upload.java)，数据类属性改用 getter。旧 API 不保证源码或二进制兼容。阻塞式 InputStream 上传会临时落盘，已有文件优先传 Path。
 
 ## 可信 JVM 后端
 
@@ -62,6 +62,23 @@ val file = client.upload(bytes, "photo.jpg", UploadOptions(contentType = "image/
 
 签名链接按文件、缩略图尺寸和格式区分，最多缓存 512 项。链接必须使用配置的 RestFS 地址。下载回调按顺序消费缓冲区，跨回调保留数据时需复制。授权过期时 SDK 合并同一凭证的并发刷新，认证失败最多刷新重试一次。权限拒绝不会循环重试。已开始写入的下载不会自动重放。
 
+上传时，未指定的 `UploadRequest.visibility` 为 null，授权提供方应按业务策略确定可见性。显式指定的可见性必须与授权一致。使用 `RestFsBackend.createUploadGrant` 签发时可传入 `visibility`，省略时为 PRIVATE。旧版 Grant 未返回可见性时，SDK 会查询服务端授权范围。
+
+## HTTP 配置
+
+```kotlin
+val config = ClientConfig(
+    endpoint = endpoint,
+    httpClient = sharedClient, // 可省略，由 SDK 创建默认客户端
+    capabilitiesTtlMs = 300_000,
+    onRetry = { e -> println("重试第 ${e.attempt} 次，错误码 ${e.code}，等待 ${e.delayMs} ms") }
+)
+```
+
+外部注入的 Ktor 客户端由调用方关闭。SDK 复用其引擎，禁用自动重定向。请勿注入带有其他服务默认认证头的客户端。重试回调只提供方法、状态、错误码、次数与等待时间，不传递请求头或 URL。回调可能在不同协程中并发执行。
+
+能力信息默认缓存 5 分钟，设为 0 可关闭。APP 模式支持 `client.capabilities(forceRefresh = true)`。Grant 模式按存储、桶、可见性区分缓存，仍逐次获取和校验授权。
+
 ## 大文件与断点
 
 JVM 使用 PathSource，iOS 使用 IosFileSource，也可实现 UploadSource 对接其他可随机读取的数据源。分片默认 8 MiB，每个文件并发 4 片，单个客户端最多同时传输 16 片。内存受限时调小 ClientConfig 的并发和分片大小。
@@ -76,8 +93,18 @@ val file = task.result.await()
 
 调用 `task.pause()` 停止派发新分片，`task.resume()` 继续，`task.cancel()` 尝试取消远端任务。保留断点时仅取消本地协程。进程重启后通过 `client.upload(source, checkpoint = saved)` 查询已传分片并恢复。断点仅包含请求信息和首尾采样指纹，需业务侧按账户和服务地址保存，不含 Token。源文件应保持不变。
 
+使用 `kotlinx.serialization` 持久化断点。应用需在上传完成后清理断点，恢复时若原文件已删除，SDK 抛出错误码为 `FILE_DELETED` 的 `RestFsException`。
+
+```kotlin
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+val json = Json.encodeToString(checkpoint)
+val saved = Json.decodeFromString<UploadCheckpoint>(json)
+```
+
 JVM 可调用 `client.download(fileId, path, resumable = true)` 使用 .part 和 ETag 续传。跨端流式接口传 offset 和 etag 时，在 onStart 中仅对 206 追加，200 应截断旧文件。
 
 ## 验证
 
-`jvmTest` 会启动隔离的 JVM 运行模拟 HTTP 测试。真实 RestFS 联调使用仓库根目录的 `tools/stage-sdk.ps1`，会在本地暂存 JVM 和 JS 制品，启动临时 H2 服务并验证跨 SDK 上传授权。
+`jvmTest` 会启动隔离的 JVM 运行 Ktor MockEngine 契约测试。真实 RestFS 联调使用仓库根目录的 `tools/stage-sdk.ps1`，会在本地暂存 JVM 和 JS 制品，启动临时 H2 服务并验证跨 SDK 上传授权。

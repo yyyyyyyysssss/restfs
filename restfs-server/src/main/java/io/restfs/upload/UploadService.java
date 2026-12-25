@@ -426,7 +426,9 @@ public class UploadService {
             throw ApiException.conflict("Part number already reserved for different content");
         }
         if (saved.getStatus() == PartStatus.READY) return saved;
-        if (!writable || saved.getLeaseUntil().isAfter(now())) throw ApiException.conflict("Part is being written");
+        if (!writable) throw ApiException.conflict("Upload is no longer writable");
+        if (saved.getLeaseUntil().isAfter(now()))
+            throw new ApiException(ErrorCode.PART_WRITE_IN_PROGRESS, "Part is being written");
         part.setId(saved.getId());
         part.setCreatedAt(saved.getCreatedAt());
         part.setLeaseUntil(now().plus(lease));

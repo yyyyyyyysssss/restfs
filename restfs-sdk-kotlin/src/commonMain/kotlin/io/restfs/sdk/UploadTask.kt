@@ -2,7 +2,6 @@ package io.restfs.sdk
 
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
 
 /** Pause stops new parts. Already submitted requests may still finish. */
 class UploadTask internal constructor(
@@ -17,7 +16,7 @@ class UploadTask internal constructor(
         client.transfer(source, options.copy(onCheckpoint = {
             savedState.value = it
             options.onCheckpoint(it)
-        }), saved) { paused.first { value -> !value } }
+        }), saved, paused)
     }
 
     fun pause() { paused.value = true }

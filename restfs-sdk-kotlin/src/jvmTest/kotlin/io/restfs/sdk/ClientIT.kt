@@ -1,6 +1,10 @@
 package io.restfs.sdk
 
 import kotlinx.coroutines.runBlocking
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.request.get
+import io.ktor.http.HttpStatusCode
 import java.io.ByteArrayOutputStream
 import java.nio.file.Files
 import java.nio.file.Path
@@ -26,7 +30,8 @@ fun main(args: Array<String>) = runBlocking {
         val path = dir.resolve("source.bin")
         Files.newOutputStream(path).use { out -> repeat(12) { out.write(data) }; out.write(1) }
         RestFsClient(config, uploadTokenProvider = { r ->
-            backend.createUploadGrant("user", simple.bucket, simple.storageId, r.mode, r.size, r.grantId, r.uploadId)
+            backend.createUploadGrant("user", simple.bucket, simple.storageId, r.mode, r.size, r.grantId, r.uploadId,
+                visibility = r.visibility ?: FileVisibility.PRIVATE)
         }, signedUrlProvider = { backend.signedUrl(it) }).use { mobile ->
             val out = ByteArrayOutputStream()
             mobile.download(simple.id) { bytes, n -> out.write(bytes, 0, n) }
@@ -40,6 +45,12 @@ fun main(args: Array<String>) = runBlocking {
         }
         val grant = backend.createUploadGrant("user", "restfs", "LOCAL", UploadMode.SIMPLE, 1024)
         Files.writeString(dir.resolve("grant"), grant.token)
+        HttpClient(OkHttp).use { shared ->
+            RestFsClient(config.copy(httpClient = shared), signedUrlProvider = { backend.signedUrl(it) }).use {
+                it.download(simple.id) { _, _ -> }
+            }
+            check(shared.get("$base/actuator/health").status == HttpStatusCode.OK)
+        }
         client.delete(simple.id)
         println("Kotlin SDK integration passed")
     }

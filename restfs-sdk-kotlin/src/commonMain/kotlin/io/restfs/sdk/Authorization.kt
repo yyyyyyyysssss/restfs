@@ -25,6 +25,8 @@ internal class Credentials(private val renew: suspend () -> Credential) {
 internal class UploadAuth(
     initial: UploadRequest, app: Credentials?, provider: (suspend (UploadRequest) -> UploadGrant)?
 ) {
+    var grantVisibility: FileVisibility? = null
+        private set
     var request = initial
         private set
     val credentials = app ?: Credentials {
@@ -34,10 +36,20 @@ internal class UploadAuth(
             && (r.grantId == null || grant.grantId == r.grantId)
             && (grant.uploadId == null || grant.uploadId == r.uploadId)
             && (r.storageId == null || r.storageId == grant.storageId)
+            && (r.visibility == null || grant.visibility == null || r.visibility == grant.visibility)
             && (r.bucket == null || r.bucket == grant.bucket)) { "Upload scope changed" }
         val credential = Credential(grant.token, epoch(grant.expiresAt))
-        request = r.copy(bucket = grant.bucket, storageId = grant.storageId, grantId = grant.grantId)
+        grantVisibility = grant.visibility
+        request = r.copy(bucket = grant.bucket, storageId = grant.storageId, grantId = grant.grantId,
+            visibility = r.visibility ?: grant.visibility)
         credential
+    }
+
+    fun resolveVisibility(default: FileVisibility, granted: Boolean): FileVisibility {
+        val value = request.visibility ?: default
+        require(!granted || value == default) { "Upload visibility differs from grant" }
+        request = request.copy(visibility = value)
+        return value
     }
 
     fun bind(session: UploadSession) {

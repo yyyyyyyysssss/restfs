@@ -1,8 +1,12 @@
 package io.restfs.sdk
 
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
+import kotlin.jvm.JvmOverloads
 
+@Serializable
 enum class UploadMode { SIMPLE, MULTIPART }
+@Serializable
 enum class FileVisibility { PRIVATE, PUBLIC }
 enum class ThumbnailSize { SMALL, MEDIUM, LARGE }
 enum class ImageFormat { JPEG, PNG, GIF, BMP, TIFF, WBMP }
@@ -26,16 +30,22 @@ data class UploadSession(
     val file: FileMetadata?, val expiresAt: String, val partSize: Int, val filename: String,
     val contentType: String?, val checksum: String?, val errorCode: String?
 )
+@Serializable
 data class UploadRequest(
     val filename: String, val size: Long, val contentType: String, val mode: UploadMode,
-    val bucket: String?, val storageId: String?, val visibility: FileVisibility,
+    val bucket: String?, val storageId: String?, val visibility: FileVisibility? = null,
     val grantId: String? = null, val uploadId: String? = null
 )
 class UploadGrant(
     val token: String, val grantId: String, val bucket: String, val storageId: String,
-    val mode: UploadMode, val maxSize: Long, val expiresAt: String, val uploadId: String? = null
+    val mode: UploadMode, val maxSize: Long, val expiresAt: String, val uploadId: String? = null,
+    val visibility: FileVisibility? = null
 )
-data class LinkRequest(val fileId: String, val thumbnail: ThumbnailSize? = null, val format: ImageFormat? = null) {
+data class LinkRequest @JvmOverloads constructor(
+    val fileId: String,
+    val thumbnail: ThumbnailSize? = null,
+    val format: ImageFormat? = null,
+) {
     init { id(fileId); require(thumbnail != null || format == null) }
     internal val query: String get() = when {
         thumbnail == null -> ""
@@ -45,6 +55,7 @@ data class LinkRequest(val fileId: String, val thumbnail: ThumbnailSize? = null,
     }
 }
 class SignedLink(val url: String, val expiresAt: String)
+@Serializable
 data class UploadCheckpoint(val request: UploadRequest, val fingerprint: String)
 data class UploadProgress(val uploadedBytes: Long, val totalBytes: Long, val completedParts: Int, val totalParts: Int) {
     val percent get() = if (totalBytes == 0L) 100.0 else 100.0 * uploadedBytes / totalBytes

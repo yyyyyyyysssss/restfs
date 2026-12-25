@@ -1,5 +1,6 @@
 plugins {
     kotlin("multiplatform") version "2.0.21"
+    kotlin("plugin.serialization") version "2.0.21"
     `maven-publish`
 }
 
@@ -19,7 +20,14 @@ kotlin {
     sourceSets {
         commonMain.dependencies {
             api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
-            implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+            api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+            api("io.ktor:ktor-client-core:3.0.3")
+        }
+        jvmMain.dependencies {
+            implementation("io.ktor:ktor-client-okhttp:3.0.3")
+        }
+        jvmTest.dependencies {
+            implementation("io.ktor:ktor-client-mock:3.0.3")
         }
         if (enableIos) iosMain.dependencies {
             implementation("io.ktor:ktor-client-darwin:3.0.3")

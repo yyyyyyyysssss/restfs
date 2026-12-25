@@ -4,17 +4,20 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
+import kotlin.jvm.JvmOverloads
 
-data class ClientConfig(
+data class ClientConfig @JvmOverloads constructor(
     val endpoint: String, val partSize: Int = 8 shl 20, val multipartThreshold: Long = 16L shl 20,
     val parallelism: Int = 4, val globalParallelism: Int = 16, val maxRetries: Int = 3,
     val connectTimeoutMs: Int = 5000, val responseTimeoutMs: Int = 60000, val mergeTimeoutMs: Long = 600000,
-    val defaultBucket: String? = null, val defaultStorageId: String? = null
+    val defaultBucket: String? = null, val defaultStorageId: String? = null,
+    val httpClient: io.ktor.client.HttpClient? = null, val capabilitiesTtlMs: Long = 300_000,
+    val onRetry: ((RetryEvent) -> Unit)? = null
 ) {
     init {
         require(endpoint.matches(Regex("""https?://[a-zA-Z0-9.\-:\[\]]+(/[a-zA-Z0-9._~/-]*)?""")))
         require(partSize > 0 && multipartThreshold > 0 && parallelism > 0 && globalParallelism > 0)
-        require(maxRetries in 0..10 && connectTimeoutMs > 0 && responseTimeoutMs > 0 && mergeTimeoutMs > 0)
+        require(capabilitiesTtlMs >= 0 && maxRetries in 0..10 && connectTimeoutMs > 0 && responseTimeoutMs > 0 && mergeTimeoutMs > 0)
     }
 }
 
@@ -65,7 +68,8 @@ class RestFsClient internal constructor(
         val json = http.request(trusted(), "GET", "/storages")
         return StorageOptions(json.opt("defaultStorageId"), json.getValue("storageIds").jsonArray.map { it.jsonPrimitive.content }.toSet())
     }
-    suspend fun capabilities() = http.request(trusted(), "GET", "/upload-capabilities").capabilities()
+    suspend fun capabilities(forceRefresh: Boolean = false) =
+        http.capabilities(trusted(), null, forceRefresh)
     suspend fun getFile(fileId: String) = http.request(trusted(), "GET", "/files/" + id(fileId)).file()
     suspend fun delete(fileId: String) { http.request(trusted(), "DELETE", "/files/" + id(fileId)) }
     suspend fun check(checksum: String, size: Long, bucket: String? = config.defaultBucket,
@@ -87,20 +91,36 @@ class RestFsClient internal constructor(
 
     /** The buffer is reused. Consume the first count bytes before returning. */
     suspend fun download(
-        key: LinkRequest, offset: Long = 0, etag: String? = null,
+        key: LinkRequest, offset: Long = 0, etag: String? = null, length: Long? = null,
         onStart: (DownloadInfo) -> Unit = {}, write: (buffer: ByteArray, count: Int) -> Unit
     ) {
-        require(offset >= 0 && (offset == 0L || !etag.isNullOrBlank()))
-        val headers = if (offset == 0L) emptyMap() else {
-            require(etag!!.none { it.isISOControl() })
-            mapOf("Range" to "bytes=$offset-", "If-Range" to etag)
+        require(offset >= 0 && (length == null || length > 0))
+        require(length != null || offset == 0L || !etag.isNullOrBlank())
+        val headers = buildMap {
+            if (length != null) {
+                put("Range", "bytes=$offset-${offset + length - 1}")
+                if (!etag.isNullOrBlank()) {
+                    require(etag.none { it.isISOControl() })
+                    put("If-Range", etag)
+                }
+            } else if (offset > 0L) {
+                require(etag!!.none { it.isISOControl() })
+                put("Range", "bytes=$offset-")
+                put("If-Range", etag)
+            }
         }
         val auth = app ?: lock.withLock { links[key] ?: cache(key, link(key)) }
         val receiver = Receiver({ info ->
             if (info.status == 206) {
                 val range = Regex("""bytes (\d+)-(\d+)/(\d+)""").matchEntire(info.contentRange.orEmpty())?.groupValues
-                require(offset > 0 && info.etag == etag && range != null && range[1].toLong() == offset &&
-                    range[2].toLong() == range[3].toLong() - 1 && info.length == range[3].toLong() - offset)
+                require(range != null)
+                val start = range[1].toLong()
+                val end = range[2].toLong()
+                val total = range[3].toLong()
+                val expectedEnd = if (length == null) total - 1 else minOf(offset + length - 1, total - 1)
+                require((length != null || offset > 0) &&
+                    (etag.isNullOrBlank() || info.etag == etag) &&
+                    start == offset && end == expectedEnd && info.length == end - start + 1)
             } else require(info.status == 200)
             onStart(info)
         }, write)

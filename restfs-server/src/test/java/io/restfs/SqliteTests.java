@@ -138,6 +138,25 @@ class SqliteTests {
         assertEquals(2, history.uploadedParts().size());
     }
 
+    @Test void onlyAnIdenticalInFlightPartIsRetryable() {
+        var request = new UploadRequest("busy.bin", "application/octet-stream", 2L, 1, null, null);
+        var id = uploads.start(request, "busy-part").getUploadId();
+        byte[] bytes = {1};
+        var first = new MockMultipartFile("file", bytes) {
+            @Override public java.io.InputStream getInputStream() throws java.io.IOException {
+                var busy = assertThrows(io.restfs.api.ApiException.class, () -> uploads.write(id, 1, part(1)));
+                assertEquals(io.restfs.api.ErrorCode.PART_WRITE_IN_PROGRESS, busy.getCode());
+                var mismatch = assertThrows(io.restfs.api.ApiException.class, () -> uploads.write(id, 1, part(2)));
+                assertEquals(io.restfs.api.ErrorCode.CONFLICT, mismatch.getCode());
+                return super.getInputStream();
+            }
+        };
+        uploads.writeAsync(id, 1, first, org.apache.commons.codec.digest.DigestUtils.sha256Hex(bytes));
+        uploads.write(id, 1, part(1));
+        assertEquals(1, uploads.progress(id).uploadedBytes());
+        uploads.cancel(id);
+    }
+
     @Test void cancelDuringLastWritePreventsMerge() {
         var request = new UploadRequest("cancel.bin", "application/octet-stream", 2L, 1, null, null);
         var id = uploads.start(request, "cancel-during-write").getUploadId();
