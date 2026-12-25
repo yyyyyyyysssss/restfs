@@ -1,6 +1,6 @@
 server:
   address: ${RESTFS_BIND:127.0.0.1}
-  port: 9097
+  port: 7378
   shutdown: graceful
 
 spring:

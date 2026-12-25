@@ -1,6 +1,6 @@
 # RestFS Kotlin SDK
 
-Kotlin Multiplatform 客户端，沿用 RestFS v1 的 APP、UPLOAD、DOWNLOAD 签名协议。服务端和客户端分别初始化，IMTP 只在可信后端保管 AppSecret。
+Kotlin Multiplatform 客户端，沿用 RestFS v1 的 APP、UPLOAD、DOWNLOAD 签名协议。服务端和客户端分别初始化，应用仅在可信后端保管 AppSecret。
 
 ## 构建与接入
 
@@ -13,13 +13,13 @@ gradle -p restfs-sdk-kotlin publishToMavenLocal
 
 在 macOS 上默认启用 iOS 真机和模拟器目标，使用 `iosSimulatorArm64Test` 编译并运行模拟器测试，或用 `compileKotlinIosArm64` 编译真机目标。其他系统可通过 `-PenableIos=true` 启用这些目标的配置。需要 iOS 的本地制品时请在 Mac 上发布到本地仓库。
 
-IMTP Core 可在 Gradle 仓库配置中加入 `mavenLocal()`，并在 `commonMain.dependencies` 添加以下依赖。版本 0.1.0 用于本地构建，未公开发布。
+在 Kotlin Multiplatform 项目的 `commonMain.dependencies` 中添加以下依赖（本地联调时可先执行 `publishToMavenLocal` 并在仓库配置中加入 `mavenLocal()`）：
 
 ```kotlin
-implementation("io.restfs:restfs-sdk-kotlin:0.1.0")
+implementation("io.github.yyyyyyyysssss:restfs-sdk-kotlin:0.1.0")
 ```
 
-Android 复用 JVM 变体，使用 Java 17 字节码和 Android API 26 及以上的文件、时间 API。网络层统一使用 Ktor，JVM 和 Android 默认使用 OkHttp，iOS 使用 Darwin。纯 Java 项目使用 `io.restfs:restfs-sdk-kotlin-jvm:0.1.0`。从旧版 Java 迁移时，将 builder 改为 [BlockingRestFsClient](../examples/java/Upload.java)，数据类属性改用 getter。旧 API 不保证源码或二进制兼容。阻塞式 InputStream 上传会临时落盘，已有文件优先传 Path。
+Android 复用 JVM 变体，使用 Java 17 字节码和 Android API 26 及以上的文件、时间 API。网络层统一使用 Ktor，JVM 和 Android 默认使用 OkHttp，iOS 使用 Darwin。纯 Java 项目使用 `io.github.yyyyyyyysssss:restfs-sdk-kotlin-jvm:0.1.0`，阻塞式调用入口为 [BlockingRestFsClient](../examples/java/Upload.java)。阻塞式 InputStream 上传会临时落盘，已有文件优先传 Path。
 
 ## 可信 JVM 后端
 
@@ -45,13 +45,13 @@ val grant = backend.createUploadGrant(
 
 ## 移动端与桌面端
 
-下面的 imtpApi 是业务侧适配器，回调分别返回 UploadGrant 和 SignedLink。有效期 expiresAt 使用 UTC ISO-8601 时间字符串。每个登录账户独立创建客户端，退出时关闭并丢弃实例。
+下面的 `backendApi` 是业务侧适配器，回调分别返回 UploadGrant 和 SignedLink。有效期 expiresAt 使用 UTC ISO-8601 时间字符串。每个登录账户独立创建客户端，退出时关闭并丢弃实例。
 
 ```kotlin
 val client = RestFsClient(
     ClientConfig(endpoint),
-    uploadTokenProvider = { request -> imtpApi.authorizeUpload(request) },
-    signedUrlProvider = { key -> imtpApi.authorizeDownload(key) }
+    uploadTokenProvider = { request -> backendApi.authorizeUpload(request) },
+    signedUrlProvider = { key -> backendApi.authorizeDownload(key) }
 )
 
 // 在协程中优先使用消息列表附带的链接。

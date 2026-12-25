@@ -39,7 +39,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "restfs.auth.master-key=" + TestApps.MASTER,
         "spring.datasource.url=jdbc:h2:mem:restfs;MODE=MySQL;DATABASE_TO_LOWER=TRUE",
-        "file.access-url=http://localhost:9097", "file.bucket=restfs", "file.buckets=atlas,imtp", "file.root=target/test-objects"
+        "file.access-url=http://localhost:7378", "file.bucket=restfs", "file.buckets=atlas,imtp", "file.root=target/test-objects"
 })
 class RestFsTests {
     @Autowired ObjectMapper json;
@@ -423,7 +423,7 @@ class RestFsTests {
         mvc.perform(get(UPLOADS + "/" + row.get("task_pk"))).andExpect(status().isNotFound());
         mvc.perform(get(FILES + "/" + row.get("file_pk"))).andExpect(status().isNotFound());
         mvc.perform(get(FILES + "/" + fileId)).andExpect(jsonPath("$.id").value(fileId))
-                .andExpect(jsonPath("$.contentUrl").value("http://localhost:9097/api/v1/files/" + fileId + "/content"));
+                .andExpect(jsonPath("$.contentUrl").value("http://localhost:7378/api/v1/files/" + fileId + "/content"));
         mvc.perform(delete(FILES + "/" + fileId)).andExpect(status().isNoContent());
         assertNull(uploads.progress(uploadId).fileId());
         assertNull(db.queryForObject("SELECT file_object_id FROM upload_session WHERE upload_id=?", Long.class, uploadId));
@@ -1015,7 +1015,7 @@ class RestFsTests {
             var response = mvc.perform(get(path)).andExpect(status().isOk())
                     .andExpect(jsonPath("$.fileId").value(fileId))
                     .andExpect(jsonPath("$.file.id").value(fileId))
-                    .andExpect(jsonPath("$.file.contentUrl").value("http://localhost:9097/api/v1/files/" + fileId + "/content"))
+                    .andExpect(jsonPath("$.file.contentUrl").value("http://localhost:7378/api/v1/files/" + fileId + "/content"))
                     .andReturn().getResponse();
             result = json.readTree(response.getContentAsByteArray());
             assertEquals(3, sql.size(), sql.toString());

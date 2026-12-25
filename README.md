@@ -1,91 +1,135 @@
 <div align="center">
 
-<img src="restfs-console/public/mark.svg" width="74" alt="RestFS 图标" />
+<img src="restfs-console/public/mark.svg" width="76" alt="RestFS Logo" />
 
 # RestFS
 
-**给你的应用一个可以自己部署的文件中心。**
+**轻量、可自托管的多后端文件中心与直传网关**
 
-把文件拖进浏览器，或从应用里上传。文件放在哪里、谁能访问、链接多久失效，都由你决定。
+统一管理本地磁盘、MinIO / S3、SFTP 与 WebDAV，自带 Web 控制台与多端 SDK，<br/>
+让你的业务系统 5 分钟拥有安全直传、分片断点续传、秒传去重与按需缩略图能力。
 
-[快速启动](#快速启动)　·　[界面预览](#界面预览)　·　[接入应用](#接入应用)　·　[部署指南](deploy/DEPLOY.md)　·　[Apache-2.0](LICENSE)
+[![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![Java](https://img.shields.io/badge/Java-21-orange.svg)](#技术栈与模块)
+[![Storage](https://img.shields.io/badge/Storage-Local%20%7C%20S3%20%7C%20SFTP%20%7C%20WebDAV-0ea5e9.svg)](#核心特性)
+[![Database](https://img.shields.io/badge/Database-SQLite%20%7C%20MySQL-10b981.svg)](#快速启动)
 
-<img src="docs/images/console.gif" width="100%" alt="RestFS 控制台实录，从选择图片、上传和预览，到设置临时分享链接、筛选图片和切换深色模式" />
+[核心特性](#核心特性) · [界面预览](#界面预览) · [工作原理](#工作原理) · [快速启动](#快速启动) · [SDK 与接入](#sdk-与接入) · [部署指南](deploy/DEPLOY.md)
 
-<sub>控制台实录 · 上传图片 → 查看原图 → 设置分享期限 → 切换深色模式</sub>
+<br/>
+
+<img src="docs/images/console.gif" width="100%" alt="RestFS 控制台实录：上传图片、查看原图、生成限时分享链接与切换深色模式" />
+
+<sub>控制台实录 · 拖拽上传 → 原图预览 → 限时分享链接 → 深浅主题切换</sub>
 
 </div>
 
-## 用 RestFS 做什么
+---
 
-| 场景 | 使用方式 |
+## 核心特性
+
+| 能力 | 说明 |
 | --- | --- |
-| 给客户发一份设计稿 | 在文件预览里点「分享」，生成一条 30 分钟后失效的链接。原文件仍然私有。 |
-| 在网络不稳定时传视频 | 暂停后可以继续上传。刷新页面后，在传输列表重新选择原文件，续传时跳过已确认的分片。 |
-| 给相册加载缩略图 | 上传一次原图，按需获取小、中、大三种预览尺寸。第一次访问时生成，后续直接读取缓存。 |
-| 让多个项目共用一套文件服务 | 给每个应用分配独立凭证，分别设置可用的存储空间、上传大小和访问权限。 |
+| **多存储后端统一路由** | 内置本地磁盘存储，支持在控制台动态接入 **MinIO / S3 兼容存储、SFTP、WebDAV**，按应用粒度授权存储空间与目录浏览。 |
+| **零中转安全直传** | `AppSecret` 仅留在业务后端；后端本地 HMAC 自签限时上传凭证（`UploadGrant`）与下载链接（`SignedLink`），客户端直连 RestFS 传输。 |
+| **大文件分片与断点续传** | 支持多线程分片上传、暂停/恢复、刷新页面后按断点续传，以及基于 **SHA-256** 的秒传去重与完整性校验。 |
+| **按需实时缩略图** | 上传一次原图即可按 `small` / `medium` / `large` 与目标格式动态生成缩略图，首次生成后自动缓存。 |
+| **多应用隔离与配额** | 为不同业务分配独立 `AppId`，细粒度控制权限、默认可见性（公开/私有）、单文件大小上限与可用存储桶。 |
+| **极简部署，按需扩展** | 单个一体化 Docker 镜像内置前端控制台与后端；**默认 SQLite 零配置单机启动**，切换 **MySQL** 即可多节点集群部署。 |
 
-可以先把文件保存在本地磁盘。在控制台添加 MinIO、其他 S3 兼容对象存储、SFTP 或 WebDAV 实例，即可按应用授权、浏览目录并引用已有文件。
-
-## 快速启动
-
-在项目根目录执行 `cd deploy`，按[首次启动](deploy/DEPLOY.md#首次启动)生成一次 `.env`，然后运行下面的命令。默认启动内嵌控制台的 RestFS 和 MySQL 8.4，自动初始化空库和本地存储。也可[接入已有服务](deploy/DEPLOY.md#选择服务)。
-
-```sh
-docker compose up -d --build
-```
-
-1. 打开 [RestFS 控制台](http://localhost:9097/console/)，使用 `deploy/.env` 中的 `RESTFS_ADMIN_TOKEN` 登录。
-2. 首次使用自动进入「个人空间」。在「应用」里可以为每个工作区配置存储位置，点击星标设为默认。
-3. 在「文件」中拖入一张图片即可上传。点开图片，选择「分享」，生成临时链接。若要按原名上传到 NAS，进入「浏览器」的目标目录，拖入文件或直接粘贴。
-
-> [!IMPORTANT]
-> 这套配置用于本机体验。请单独备份 `RESTFS_MASTER_KEY`，恢复原数据库时需要它来解密应用凭证。对外提供服务前，请按[部署指南](deploy/DEPLOY.md)配置 HTTPS 和访问地址。
+---
 
 ## 界面预览
 
-**同一个文件空间，在桌面和手机上查看。** 桌面端可以在网格与列表之间切换，手机端用底部导航进入文件、传输和应用页面。点击截图查看原图。
+同一套控制台同时适配桌面端与移动端，支持深浅色主题、网格/列表切换、文件筛选、传输队列与目录浏览器。
 
 <table>
   <tr>
     <td width="73%" valign="top">
       <a href="docs/images/gallery.png"><picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/images/dark.png" />
-        <img src="docs/images/gallery.png" width="100%" alt="桌面端文件空间，按类型筛选图片、音频、视频和文档" />
+        <img src="docs/images/gallery.png" width="100%" alt="RestFS 桌面端文件空间" />
       </picture></a>
     </td>
     <td width="27%" valign="top">
-      <a href="docs/images/phone.png"><img src="docs/images/phone.png" width="100%" alt="手机端文件空间，双列文件卡片与底部导航" /></a>
+      <a href="docs/images/phone.png"><img src="docs/images/phone.png" width="100%" alt="RestFS 移动端文件空间" /></a>
     </td>
   </tr>
 </table>
 
-[浅色模式](docs/images/gallery.png) · [深色模式](docs/images/dark.png) · [移动端](docs/images/phone.png)
-
 <details>
-<summary><strong>查看空间概览</strong> · 哪个应用占用最多？最近上传了多少文件？</summary>
-
-概览页可切换近 7 天和 30 天的上传趋势，并按应用、存储位置和文件类型查看用量。
-
-![RestFS 深色模式下的空间概览和存储分布](docs/images/stats.png)
-
+<summary><strong>展开查看空间概览与统计页</strong>（近 7/30 天上传趋势、按应用/存储/类型分布）</summary>
+<br/>
+<img src="docs/images/stats.png" width="100%" alt="RestFS 空间概览与存储分布" />
 </details>
 
-## 接入应用
+---
 
-控制台使用项目自带的 JavaScript SDK 上传文件。你也可以在自己的页面上使用相同的上传、进度和续传能力。
+## 工作原理
 
-| 使用环境 | 从示例开始 |
-| --- | --- |
-| 浏览器 | [选择文件、显示进度、恢复上传](examples/javascript/browser.ts) |
-| Java 服务端 | [上传文件并生成 5 分钟有效的链接](examples/java/Upload.java) |
-| Node.js 服务端 | [从本地路径上传文件](examples/javascript/node.mjs) |
-| Postman 或其他语言 | [应用鉴权、上传、下载与缩略图](docs/development.md) |
+业务后端只需完成用户鉴权并在本地签发短时令牌（零网络往返），大文件流量不经过业务服务器：
 
-应用密钥 `AppSecret` 只保存在业务后端。浏览器从你的后端获取临时上传凭证，然后直接把文件传给 RestFS。
+```mermaid
+flowchart LR
+    Client["客户端 (Web / App / Desktop)"]
+    Backend["你的业务后端 (仅保管 AppSecret)"]
+    RestFS["RestFS 服务 (校验签名 / 分片 / 缩略图)"]
+    Storage["存储后端 (Local / S3 / SFTP / WebDAV)"]
 
-**开发与运维**　[开发指南](docs/development.md) · [Kotlin SDK](restfs-sdk-kotlin/) · [JavaScript SDK](restfs-sdk-js/) · [Docker Compose](deploy/DEPLOY.md)
+    Client -- "1. 申请上传/下载授权" --> Backend
+    Backend -- "2. 本地自签 Grant / SignedLink" --> Client
+    Client -- "3. 携带凭证直传 / Range 播放" --> RestFS
+    RestFS -- "4. 路由读写对象" --> Storage
+```
+
+---
+
+## 快速启动
+
+默认以 **SQLite 单机模式** 一键启动（自动建表、初始化本地存储与登录令牌）：
+
+```bash
+git clone https://github.com/yyyyyyyysssss/restfs.git
+cd restfs/deploy
+docker compose up -d --build
+```
+
+1. 获取自动生成的控制台登录令牌：
+   ```bash
+   docker compose exec restfs cat /data/state/admin-token
+   ```
+2. 浏览器打开 [http://localhost:7378/console/](http://localhost:7378/console/)，输入令牌登录。
+3. 需要多节点集群、接入外部 MySQL 或配置 HTTPS 反向代理，请参阅 **[部署指南](deploy/DEPLOY.md)**。
+
+> [!IMPORTANT]
+> 请妥善备份主密钥 `RESTFS_MASTER_KEY`（SQLite 模式下位于 `/data/state/master-key`），恢复数据库时需要它来解密应用与外部存储凭证。
+
+---
+
+## SDK 与接入
+
+提供官方 TypeScript / JavaScript 与 Kotlin Multiplatform（兼容纯 Java、Android、iOS）SDK：
+
+| 模块 | 适用平台 | 说明与示例 |
+| --- | --- | --- |
+| [**restfs-sdk-js**](restfs-sdk-js/) | 浏览器 / Node.js | 分片上传、进度/暂停/续传、Node 端本地自签 · [浏览器示例](examples/javascript/browser.ts) · [Node 示例](examples/javascript/node.mjs) |
+| [**restfs-sdk-kotlin**](restfs-sdk-kotlin/) | Kotlin / Java / Android / iOS | 协程客户端 + Java 阻塞封装 `BlockingRestFsClient` + 本地自签 `RestFsBackend` · [Java 示例](examples/java/Upload.java) |
+| **HTTP API** | 任意语言 | 标准 RESTful 接口与 HMAC-SHA256 签名协议 · [开发与接口文档](docs/development.md) |
+
+---
+
+## 技术栈与模块
+
+```text
+restfs/
+├── restfs-server/      # Java 21 + Spring Boot 4 + MyBatis-Plus（核心文件服务与多存储适配器）
+├── restfs-console/     # React + TypeScript + Ant Design（内嵌式管理与文件控制台）
+├── restfs-sdk-js/      # TypeScript / ESM SDK（浏览器 + Node.js）
+├── restfs-sdk-kotlin/  # Kotlin Multiplatform SDK（JVM / Java / Android / iOS）
+├── deploy/             # 一体化轻量 Dockerfile、Docker Compose、MySQL & SQLite 建表 SQL
+└── docs/               # 架构与接口开发文档
+```
 
 ## 开源许可
 
-RestFS 服务端、控制台、Kotlin SDK 和 JavaScript SDK 采用 [Apache License 2.0](LICENSE)。允许商业使用、修改和闭源集成。再分发时请附上许可证，保留适用的版权与归属声明，并在修改过的文件中注明改动。第三方依赖遵循各自的许可证。
+本项目采用 [Apache License 2.0](LICENSE) 开源许可，允许商业使用、修改与闭源集成。

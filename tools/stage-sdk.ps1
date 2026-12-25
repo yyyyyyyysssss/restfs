@@ -3,7 +3,7 @@ param([string[]]$MavenArgs = @(), [switch]$SkipBuild)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $version = (Get-Content (Join-Path $root 'restfs-sdk-kotlin/gradle.properties') -Raw | ConvertFrom-StringData).version
-$groupPath = 'io/restfs'
+$groupPath = 'io/github/yyyyyyyysssss'
 $js = Get-Content (Join-Path $root 'restfs-sdk-js/package.json') -Raw | ConvertFrom-Json
 if ($js.version -ne $version) { throw 'SDK versions differ' }
 $stage = Join-Path $root "target/stage/$version"

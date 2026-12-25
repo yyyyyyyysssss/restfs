@@ -9,7 +9,7 @@
 1. 准备 JDK 21、Maven 3.9 和一个 MySQL 8 空库。需要运行控制台时再准备 Node.js 22。
 2. 仅在根目录没有 `.env` 时复制 [.env.example](../.env.example) 为 `.env`。填写数据库连接，按下节生成主密钥和管理令牌。Spring Boot 启动时自动执行 [schema.sql](../deploy/sql/schema.sql)，只创建缺失的表，已有表的字段变动需自行处理。
 3. 在 IDEA 中选择 `dev` Profile 后启动 `RestFsApplication`。默认的 `prod` 不加载开发用的 `.env`。
-4. 控制台开发模式下执行 `npm ci` 和 `npm run dev`，访问 [本地控制台](http://localhost:5173/console/)。Vite 将 API 请求转发到 9097 端口。
+4. 控制台开发模式下执行 `npm ci` 和 `npm run dev`，访问 [本地控制台](http://localhost:5173/console/)。Vite 将 API 请求转发到 7378 端口。
 
 也可以打包后运行内嵌控制台的服务端。
 
@@ -20,7 +20,7 @@ mvn -Pconsole verify
 java -jar restfs-server/target/restfs-server-0.1.0-SNAPSHOT.jar --spring.profiles.active=dev
 ```
 
-[健康检查](http://127.0.0.1:9097/actuator/health) · [内嵌控制台](http://localhost:9097/console/)
+[健康检查](http://127.0.0.1:7378/actuator/health) · [内嵌控制台](http://localhost:7378/console/)
 
 ## 应用初始化
 
@@ -35,7 +35,7 @@ java restfs-server/src/main/java/io/restfs/auth/AppSecrets.java --admin-token
 
 打开控制台的「应用」页创建应用，也可以使用管理 API。管理令牌留空时无法登录或注册。
 
-Postman 使用 `POST http://127.0.0.1:9097/api/v1/admin/apps`，在 Authorization → Bearer Token 中填入管理令牌，Body → raw → JSON。仅在本机或受信管理网络开放，远程调用使用 HTTPS。清空管理令牌并重启会同时关闭注册和控制台登录。
+Postman 使用 `POST http://127.0.0.1:7378/api/v1/admin/apps`，在 Authorization → Bearer Token 中填入管理令牌，Body → raw → JSON。仅在本机或受信管理网络开放，远程调用使用 HTTPS。清空管理令牌并重启会同时关闭注册和控制台登录。
 
 ```json
 {
@@ -112,7 +112,7 @@ $headers = @{ Authorization = "Bearer $token" }
 以下 PowerShell 示例会向当前配置的数据库和存储写入文件。
 
 ```powershell
-$api = 'http://127.0.0.1:9097/api/v1'
+$api = 'http://127.0.0.1:7378/api/v1'
 $file = curl.exe -fsS -H "Authorization: Bearer $token" -F "file=@README.md" "$api/files" | ConvertFrom-Json
 Invoke-RestMethod -Headers $headers "$api/files/$($file.id)"
 curl.exe -i -H "Authorization: Bearer $token" -H "Range: bytes=0-15" $file.contentUrl
@@ -259,7 +259,7 @@ curl.exe -i -H "Authorization: Bearer $token" -H "Range: bytes=0-15,-8" $file.co
 默认开放健康检查及存活、就绪探针。业务应用读取指标需有 MONITOR 权限，Prometheus 还可使用独立的 RESTFS_METRICS_TOKEN。本机调试可在 `.env` 中设置 `RESTFS_ACTUATOR_EXPOSURE=health,metrics` 并重启。指标与业务 API 使用同一端口，部署时限制管理端点的访问范围。无需另装指标服务即可查看当前实例的聚合数据。
 
 ```powershell
-$metrics = "http://127.0.0.1:9097/actuator/metrics"
+$metrics = "http://127.0.0.1:7378/actuator/metrics"
 Invoke-RestMethod -Headers $headers $metrics
 Invoke-RestMethod -Headers $headers "$metrics/http.server.requests?tag=uri:/api/v1/files&tag=method:POST"
 Invoke-RestMethod -Headers $headers "$metrics/restfs.storage.upload?tag=storage:S3"
@@ -293,7 +293,7 @@ Spring Boot 自动采集 HTTP 请求、JVM 和连接池指标。下列业务指�
 
 | 配置项 | 默认行为 |
 | --- | --- |
-| RESTFS_BIND、SERVER_PORT、RESTFS_PUBLIC_URL | 127.0.0.1、9097、http://localhost:9097。对外基础地址不含 /api/v1，返回链接动态生成 |
+| RESTFS_BIND、SERVER_PORT、RESTFS_PUBLIC_URL | 127.0.0.1、7378、http://localhost:7378。对外基础地址不含 /api/v1，返回链接动态生成 |
 | RESTFS_ROOT | 本地数据根目录，默认 ./data/objects |
 | RESTFS_BUCKET、RESTFS_BUCKETS | 首次初始化 LOCAL 的默认桶和附加桶 |
 | RESTFS_STORAGE_MASTER_KEY | 可选独立存储加密密钥，默认使用 RESTFS_MASTER_KEY |

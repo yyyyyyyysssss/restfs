@@ -4,12 +4,31 @@
   "description": "RestFS v1 client for browsers and Node.js",
   "type": "module",
   "license": "Apache-2.0",
+  "author": "yyyyyyyysssss",
+  "homepage": "https://github.com/yyyyyyyysssss/restfs#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yyyyyyyysssss/restfs.git",
+    "directory": "restfs-sdk-js"
+  },
+  "bugs": {
+    "url": "https://github.com/yyyyyyyysssss/restfs/issues"
+  },
+  "keywords": [
+    "restfs",
+    "file-storage",
+    "upload",
+    "multipart",
+    "resumable-upload",
+    "s3",
+    "sdk"
+  ],
   "exports": {
     ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
     "./node": { "types": "./dist/node.d.ts", "import": "./dist/node.js" }
   },
   "types": "./dist/index.d.ts",
-  "files": ["dist"],
+  "files": ["dist", "README.md", "LICENSE"],
   "publishConfig": { "access": "public", "registry": "https://registry.npmjs.org/" },
   "scripts": {
     "build": "tsc -p tsconfig.json && esbuild src/hash-worker.ts --bundle --format=esm --outfile=dist/hash-worker.js",
