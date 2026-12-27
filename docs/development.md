@@ -1,13 +1,13 @@
 # RestFS 开发指南
 
-[项目首页](../README.md) · [部署与升级](../deploy/DEPLOY.md) · [Java 示例](../examples/java/Upload.java) · [浏览器示例](../examples/javascript/browser.ts) · [Node.js 示例](../examples/javascript/node.mjs)
+[项目首页](../README.md) · [部署指南](../deploy/DEPLOY.md) · [Java 示例](../examples/java/Upload.java) · [浏览器示例](../examples/javascript/browser.ts) · [Node.js 示例](../examples/javascript/node.mjs)
 
 以下命令在仓库根目录执行。只想体验上传和分享时，可以直接使用 [Docker Compose 快速启动](../README.md#快速启动)。
 
 ## 本地开发
 
 1. 准备 JDK 21、Maven 3.9 和一个 MySQL 8 空库。需要运行控制台时再准备 Node.js 22。
-2. 仅在根目录没有 `.env` 时复制 [.env.example](../.env.example) 为 `.env`。填写数据库连接，按下节生成主密钥和管理令牌。Spring Boot 启动时自动执行 [schema.sql](../deploy/sql/schema.sql)，只创建缺失的表，已有表的字段变动需自行处理。
+2. 仅在根目录没有 `.env` 时复制 [.env.example](../.env.example) 为 `.env`。填写数据库连接，按下节生成主密钥和管理令牌。本地开发使用 MySQL 时，Spring Boot 默认执行内嵌建表 SQL。独立初始化脚本见 [mysql.sql](../deploy/sql/mysql.sql)。Docker 的 MySQL 模式默认由部署者手动建表。
 3. 在 IDEA 中选择 `dev` Profile 后启动 `RestFsApplication`。默认的 `prod` 不加载开发用的 `.env`。
 4. 控制台开发模式下执行 `npm ci` 和 `npm run dev`，访问 [本地控制台](http://localhost:5173/console/)。Vite 将 API 请求转发到 7378 端口。
 
@@ -181,7 +181,7 @@ curl.exe -fsS -H "Authorization: Bearer $token" $stored.contentUrl
 - 业务应用使用逻辑空间标识 `space`。管理端用 `storageId` 和 `bucket` 指定物理位置。S3 的 bucket 指真实桶，Local、SMB、SFTP 和 WebDAV 通过 `folders` 映射到物理目录。SMB 未指定 share 时映射到共享名。独立目录实例可配置一个空映射表示根目录。
 - WebDAV 根据服务端的认证挑战自动选择 Digest 或 Basic，两者均可用时优先 Digest。建议使用 HTTPS。填写完整根目录 URL，浏览器从该地址开始浏览。可使用根目录或映射多个子目录。分片在本地暂存，合并时顺序流式 PUT。目录响应以流式 XML 解析。
 - 存储快照由 `restfs.storage.refresh-enabled` 控制定时同步，MySQL 默认开启，SQLite 默认关闭。`restfs.storage.refresh-interval` 默认 30 秒。节点检查实例 ID、版本、启用状态和默认标记，复用未变的客户端，不在文件读写时额外查询配置。
-- 托管上传（应用、SDK 和常规上传入口）将随机对象 ID 与原始文件的安全后缀组合，支持 .tar.gz 等复合后缀。没有可用后缀时按常见 MIME 类型补全，未知类型允许无后缀。文件 ID 和原始名称独立保存。本地文件直接存入所选目录下的 `app-<appId>/<前两位>/<第3至4位>/<对象名>`，例如 `restfs/app-demo/ab/12/ab12…jpg`。远程存储在上述路径前保留 `.restfs/`。管理员可以在存储浏览器中直接访问该目录，看到真实的目录和文件名。
+- 托管上传（应用、SDK 和常规上传入口）将随机对象 ID 与原始文件的安全后缀组合，支持 .tar.gz 等复合后缀。没有可用后缀时按常见 MIME 类型补全，未知类型允许无后缀。文件 ID 和原始名称独立保存。托管文件默认使用一级分片 `app-<appId>/<对象 ID 前两位>/<对象名>`，S3 直接使用 `app-<appId>/<对象名>`。新存储可覆盖 `StorageProvider.managedLayout()`，返回 `ManagedLayout.FLAT` 或 `new ManagedLayout(n)` 指定目录层数，每层使用两位。已写入数据的存储变更布局需要另行迁移。管理员可以在存储浏览器中直接访问该目录，看到真实的目录和文件名。
 - 控制台通过 `GET /api/v1/admin/storages/{id}/objects?bucket=...&path=...&limit=100` 读取目录。每页 1～100 条，默认 100。将响应的 `next` 原样作为下一次请求的 `cursor` 参数并进行 URL 编码，未返回有效游标时结束。手动刷新传 `refresh=true`。
 - S3 使用原生分页。Local、SMB、SFTP、WebDAV 首次请求扫描整个目录，按名称排序，在当前节点缓存 60 秒。每个节点的目录缓存总权重为 64 MiB，单目录元数据估算超过 16 MiB 时只保留本页及一条后续记录，翻页会再次扫描。写入和配置修改会清理本节点相关缓存，外部修改和其他节点的写入可通过手动刷新查看。
 - 存储浏览器的“上传到此处”按原名写入当前目录，重名跳过，不自动入库。管理员接口为 `PUT /api/v1/admin/storages/{id}/objects?bucket=...&path=...&name=...`，需要控制台会话和 CSRF 请求头。path 是相对目录，根目录传空字符串，name 是单个文件名。请求体为原始文件字节，须提供 Content-Length，受 RESTFS_MAX_SIZE 和存储端单次写入上限限制。控制台对超过 8 MiB 的文件进行 SHA-256 校验并按 8 MiB 分片上传，传入 offset、total、checksum。中间请求返回 202 和 Upload-Offset，最后返回 201。中断后在同一位置重新选择相同文件可继续上传。Server 在本地数据目录的 .direct 中暂存内容，按小时清理超过 24 小时未更新的临时文件。应预留完整文件的暂存空间，Server 到存储端仍为单次写入。
@@ -198,7 +198,7 @@ curl.exe -fsS -H "Authorization: Bearer $token" $stored.contentUrl
 | 方法与相对路径 | 行为 |
 | --- | --- |
 | GET /storages | 返回 defaultSpace 和 spaces |
-| GET /upload-capabilities | 返回 maxFileSize、maxSimpleUploadSize、maxPartSize、maxParts、checksumAlgorithms 和spaces 中每条路由的 space、minPartSize，单位为字节。单片任务不受最小分片限制 |
+| GET /upload-capabilities | 返回 maxFileSize、maxSimpleUploadSize、maxPartSize、maxParts、checksumAlgorithms 和 spaces 中每条路由的 space、minPartSize（字节）、uploadRateLimit（字节/秒）及 maxParallelUploads（并发请求数）。后两项取节点、应用和存储的有效上限，0 表示未配置。单片任务不受最小分片限制 |
 | POST /files | multipart 字段 file，可选表单字段 space，返回 201 和文件元数据 |
 | GET /files/{id} | 获取元数据 |
 | GET 或 HEAD /files/{id}/content | GET 支持单段及多段字节范围和条件请求，HEAD 返回完整表示的响应头。附加 ?download=true 强制下载 |
@@ -306,7 +306,7 @@ Spring Boot 自动采集 HTTP 请求、JVM 和连接池指标。下列业务指�
 | restfs.thumbnail.generate | 缓存未命中后尝试生成缩略图 |
 | restfs.upload.bytes | 按存储类型累计已发布的普通上传字节和已确认的分片字节。重复请求和合并不重复累计，后来取消的分片不扣减 |
 
-指标按进程统计，重启后重新累计。单次请求使用响应头 X-Request-Id 关联访问摘要、存储耗时和后台合并。详见 [服务端日志配置与排障](logging.md)。指标端点展示计数、总耗时和最大值等聚合值，不直接返回 P95 或 P99。
+指标按进程统计，重启后重新累计。单次请求使用响应头 X-Request-Id 关联访问摘要、存储耗时和后台合并。详见 [服务端日志配置与排障](../deploy/DEPLOY.md#backup)。指标端点展示计数、总耗时和最大值等聚合值，不直接返回 P95 或 P99。
 
 ## 一致性与故障恢复
 

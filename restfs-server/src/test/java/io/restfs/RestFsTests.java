@@ -107,7 +107,7 @@ class RestFsTests {
         String small = original + "?thumbnail=small";
         String key = db.queryForObject("select object_key from file_object where file_id=?", String.class,
                 path.substring(FILES.length() + 1));
-        var cached = Path.of("target/test-objects/imtp/app-legacy", key.substring(0, 2), key.substring(2, 4), key + ".thumb-128.png");
+        var cached = Path.of("target/test-objects/imtp/app-legacy", key.substring(0, 2), key + ".thumb-128.png");
         assertFalse(Files.exists(cached));
         byte[] thumbnail = fetch(small);
         assertArrayEquals(thumbnail, Files.readAllBytes(cached));
@@ -210,7 +210,7 @@ class RestFsTests {
         assertArrayEquals(bytes.toByteArray(), fetch(original));
         String key = db.queryForObject("select object_key from file_object where file_id=?", String.class,
                 path.substring(FILES.length() + 1));
-        var dir = Path.of("target/test-objects/imtp/app-legacy", key.substring(0, 2), key.substring(2, 4));
+        var dir = Path.of("target/test-objects/imtp/app-legacy", key.substring(0, 2));
         mvc.perform(delete(path)).andExpect(status().isNoContent());
         try (var entries = Files.newDirectoryStream(dir, key + ".thumb-*")) {
             assertFalse(entries.iterator().hasNext());
@@ -307,7 +307,7 @@ class RestFsTests {
     void abandonedSimpleUploadIsHiddenAndRecovered(@Autowired io.restfs.file.FileService files) throws Exception {
         var key = new io.restfs.storage.ObjectKey("imtp", io.restfs.support.SecureRandomUtils.newObjectKey());
         var row = files.begin("LOCAL", key, "abandoned", "text/plain", 3);
-        var dir = Path.of("target/test-objects/imtp/app-legacy", key.key().substring(0, 2), key.key().substring(2, 4));
+        var dir = Path.of("target/test-objects/imtp/app-legacy", key.key().substring(0, 2));
         Files.createDirectories(dir);
         var temp = Files.writeString(dir.resolve(key.key() + ".upload"), "abc");
         mvc.perform(get(FILES + "/" + row.getFileId())).andExpect(status().isNotFound());
@@ -510,7 +510,7 @@ class RestFsTests {
                 (rs, row) -> {
                     String key = rs.getString("object_key");
                     return Path.of("target/test-objects", rs.getString("bucket_name"), "app-legacy",
-                            key.substring(0, 2), key.substring(2, 4), key + ".parts");
+                            key.substring(0, 2), key + ".parts");
                 }, id);
     }
 
@@ -751,7 +751,7 @@ class RestFsTests {
             String id = json.readTree(response.getContentAsByteArray()).path("id").asString();
             assertEquals(id, postJson(FILES + "/check", check, 200).path("fileId").asString());
             String key = db.queryForObject("select object_key from file_object where file_id=?", String.class, id);
-            assertTrue(Files.exists(Path.of("target/test-objects", bucket, "app-legacy", key.substring(0, 2), key.substring(2, 4), key)));
+            assertTrue(Files.exists(Path.of("target/test-objects", bucket, "app-legacy", key.substring(0, 2), key)));
         }
         assertFalse(postJson(FILES + "/check", query + "}", 200).path("found").asBoolean());
         String atlas = postJson(FILES + "/check", query + ",\"space\":\"local-atlas\"}", 200).path("fileId").asString();

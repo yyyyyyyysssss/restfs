@@ -4,6 +4,8 @@ import io.restfs.api.ApiException;
 import io.restfs.storage.*;
 import jakarta.servlet.http.*;
 import io.restfs.support.RequestLog;
+import io.restfs.support.ResourcePolicies;
+import io.restfs.support.Traffic;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.web.servlet.ServletRegistrationBean;
 import org.springframework.context.annotation.Bean;
@@ -24,19 +26,21 @@ final class WebDavServlet extends HttpServlet {
     private final PhysicalFiles files;
     private final DirectoryUpload staging;
     private final long limit;
+    private final ResourcePolicies policies;
 
     @Configuration(proxyBeanMethods = false)
     static class Registration {
         @Bean
         ServletRegistrationBean<WebDavServlet> webDav(AppRegistry apps, StorageRegistry storage,
-                PhysicalFiles files, DirectoryUpload staging, @Value("${restfs.upload.max-size:10737418240}") long limit) {
-            var registration = new ServletRegistrationBean<>(new WebDavServlet(apps, storage, files, staging, limit), "/dav/*");
+                PhysicalFiles files, DirectoryUpload staging, ResourcePolicies policies, @Value("${restfs.upload.max-size:10737418240}") long limit) {
+            var registration = new ServletRegistrationBean<>(new WebDavServlet(apps, storage, files, staging, policies, limit), "/dav/*");
             registration.setName(NAME);
             return registration;
         }
     }
 
-    private WebDavServlet(AppRegistry apps, StorageRegistry storage, PhysicalFiles files, DirectoryUpload staging, long limit) {
+    private WebDavServlet(AppRegistry apps, StorageRegistry storage, PhysicalFiles files, DirectoryUpload staging, ResourcePolicies policies, long limit) {
+        this.policies = policies;
         this.staging = staging;
         this.apps = apps;
         this.storage = storage;
@@ -49,7 +53,7 @@ final class WebDavServlet extends HttpServlet {
         Failure(int status) { this.status = status; }
     }
 
-    record User(String id, List<AppRegistry.Location> spaces, boolean write, long limit) {}
+    record User(String id, List<AppRegistry.Location> spaces, boolean write, long limit, ResourcePolicies.Policy policy) {}
 
     private static Failure reject(int status, String reason) {
         RequestLog.reason(reason);
@@ -101,7 +105,7 @@ final class WebDavServlet extends HttpServlet {
                 throw reject(401, "credentials_rejected");
             RequestLog.application(app.id());
             if (app.webdavMode() == null || app.webdavMode() == OFF) throw reject(403, "dav_disabled");
-            return new User(app.id(), app.locations(), app.webdavMode() == READ_WRITE, Math.min(limit, app.maxSize()));
+            return new User(app.id(), app.locations(), app.webdavMode() == READ_WRITE, Math.min(limit, app.maxSize()), policies.get("app:" + app.id()));
         } catch (ApiException | IllegalArgumentException e) {
             throw reject(401, "credentials_rejected");
         }
@@ -120,6 +124,8 @@ final class WebDavServlet extends HttpServlet {
             if (!user.write() && WRITE.contains(method)) throw reject(403, "read_only");
             if (req.getHeader("If") != null) throw new Failure(412);
             var path = DavPath.parse(req.getContextPath(), req.getRequestURI(), user);
+            Traffic.dav(user.id(), path.location() == null ? null : path.location().storageId(), req);
+            if (!user.policy().permits(method)) throw reject(403,"dav_permission");
             if (path.location() != null) RequestLog.dav(path.location().space(), path.path().isEmpty());
             if (WRITE.contains(method) && path.root()) throw new Failure(403);
             if (method.equals("OPTIONS") && path.root()) {
@@ -135,6 +141,7 @@ final class WebDavServlet extends HttpServlet {
             var provider = storage.require(loc.storageId());
             storage.bucket(loc.storageId(), loc.bucket());
             var dav = new DavFiles(provider, files, staging, path, req, res);
+            if (user.policy().davScope().equals("APP")) dav.ensureRoot(method);
             switch (method) {
                 case "PROPFIND" -> DavProperties.find(req, res, path, dav, user);
                 case "PROPPATCH" -> {
@@ -142,9 +149,9 @@ final class WebDavServlet extends HttpServlet {
                     DavRead.conditions(req, info, false);
                     DavProperties.patch(req, res, path, info.collection());
                 }
-                case "OPTIONS" -> res.setHeader("Allow", dav.allow(user.write()));
+                case "OPTIONS" -> res.setHeader("Allow", dav.allow(user));
                 case "GET", "HEAD" -> {
-                    if (dav.existing().directory()) disallow(res, dav.allow(user.write()));
+                    if (dav.existing().directory()) disallow(res, dav.allow(user));
                     else DavRead.send(req, res, dav.infoRequired(), provider, path);
                 }
                 case "PUT", "DELETE", "MKCOL" -> dav.write(user, null);
@@ -153,7 +160,7 @@ final class WebDavServlet extends HttpServlet {
                     if (!loc.equals(to.location())) DavTransfer.CROSS_SPACE.execute(dav,user,to);
                     else DavTransfer.SAME_SPACE.execute(dav,user,to);
                 }
-                default -> disallow(res, dav.allow(user.write()));
+                default -> disallow(res, dav.allow(user));
             }
         } catch (RuntimeException e) {
             int status = status(e);
@@ -164,6 +171,7 @@ final class WebDavServlet extends HttpServlet {
                 for (String name : List.of("Content-Length","Content-Range","Content-Type","ETag","Last-Modified"))
                     res.setHeader(name, null);
             }
+            if (status == 429) res.setHeader("Retry-After","1");
             if (status == 401) res.setHeader("WWW-Authenticate", "Basic realm=\"RestFS WebDAV\"");
             res.setStatus(status);
         } finally {

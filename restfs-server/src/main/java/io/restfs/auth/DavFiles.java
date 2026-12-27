@@ -33,17 +33,36 @@ final class DavFiles {
         this.res = res;
     }
 
+    private boolean emptyRoot;
+
+    void ensureRoot(String method) {
+        var root = new DavPath(source.base(), source.location(), source.prefix());
+        var item = lookup(root);
+        if (item != null) {
+            if (!item.directory()) throw new Failure(409);
+            return;
+        }
+        if (method.equals("PUT") || method.equals("MKCOL")) {
+            try { mkdir(root); }
+            catch (RuntimeException ex) {
+                var current = lookup(root);
+                if (current == null || !current.directory()) throw ex;
+            }
+        } else emptyRoot = true;
+    }
+
     void list(DavPath folder, boolean fresh, Consumer<Item> consume) {
+        if (emptyRoot && folder.root()) return;
         String cursor = null;
         do {
-            var page = provider.browse(folder.bucket(), folder.path(), cursor, 256, fresh && cursor == null);
+            var page = provider.browse(folder.bucket(), folder.physical(), cursor, 256, fresh && cursor == null);
             page.items().forEach(consume);
             if (cursor != null && cursor.equals(page.next())) throw new Failure(502);
             cursor = page.next();
         } while (cursor != null);
     }
 
-    private DavPath parent(DavPath p) { return new DavPath(p.base(), p.location(), p.parent()); }
+    private DavPath parent(DavPath p) { return new DavPath(p.base(), p.location(), p.parent(), p.prefix()); }
 
     private Item lookup(DavPath p) {
         if (p.root()) return new Item(p.name(), true, 0);
@@ -72,10 +91,14 @@ final class DavFiles {
 
     DavRead.Info infoRequired() { return DavRead.describe(provider,source,existing()); }
 
-    String allow(boolean write) {
+    String allow(User user) {
         boolean dir = existing().directory();
         String base = "OPTIONS, PROPFIND" + (dir ? "" : ", GET, HEAD");
-        return write ? base + ", PROPPATCH, DELETE, COPY, MOVE" + (dir ? "" : ", PUT") : base;
+        if (!user.write()) return base;
+        base += ", PROPPATCH";
+        for (String method : List.of("DELETE","COPY","MOVE"))
+            if (user.policy().permits(method)) base += ", " + method;
+        return dir || user.policy().denyOverwrite() ? base : base + ", PUT";
     }
 
     void write(User user, DavPath to) throws IOException {
@@ -98,12 +121,13 @@ final class DavFiles {
         DavRead.conditions(req, info, false);
         if (method.equals("PUT")) {
             if (req.getRequestURI().endsWith("/") || item != null && item.directory()) throw new Failure(409);
+            if (item != null && user.policy().denyOverwrite()) throw putFailure(403,"dav_overwrite");
             put(user.limit(), info);
             return item == null ? 201 : 204;
         }
         if (method.equals("MKCOL")) {
             if (item != null) {
-                res.setHeader("Allow",allow(true));
+                res.setHeader("Allow",allow(user));
                 throw new Failure(405);
             }
             if (req.getInputStream().read() != -1) throw new Failure(415);
@@ -124,12 +148,13 @@ final class DavFiles {
         if (!Set.of("T","F").contains(overwrite)) throw new Failure(400);
         requireParent(to);
         Item target = lookup(to);
+        if (target != null && user.policy().denyOverwrite()) throw putFailure(403,"dav_overwrite");
         if (target != null && overwrite.equals("F")) throw new Failure(412);
         if (target != null && target.directory() != item.directory()) throw new Failure(409);
         boolean move = method.equals("MOVE");
         if (move && target == null && provider.type() != StorageType.S3) {
-            var rename = new Change(Action.RENAME,source.bucket(),source.parent(),source.name(),item.directory(),to.name());
-            provider.moveExternal(rename, to.parent());
+            var rename = new Change(Action.RENAME,source.bucket(),source.physicalParent(),source.name(),item.directory(),to.name());
+            provider.moveExternal(rename, to.physicalParent());
         } else {
             transfer(to, item, target, move, !depth.equals("0"));
         }
@@ -183,6 +208,7 @@ final class DavFiles {
         if (expected > limit) throw new Failure(413);
         var range = WriteRange.parse(req, before == null ? 0 : before.size(), limit);
         if (range != null) expected = range.end - range.start;
+        if (range != null) io.restfs.support.Traffic.diskCheck(range.end + range.suffix);
         if (!UPLOADS.tryAcquire()) throw new Failure(503);
         Path temp = null;
         try {
@@ -218,11 +244,11 @@ final class DavFiles {
     }
 
     private void mkdir(DavPath path) {
-        provider.change(new Change(Action.MKDIR,path.bucket(),path.parent(),path.name(),true,null));
+        provider.change(new Change(Action.MKDIR,path.bucket(),path.physicalParent(),path.name(),true,null));
     }
 
     private void rename(DavPath path, String name, boolean directory) {
-        provider.change(new Change(Action.RENAME,path.bucket(),path.parent(),path.name(),directory,name));
+        provider.change(new Change(Action.RENAME,path.bucket(),path.physicalParent(),path.name(),directory,name));
     }
 
     // Breadth-first inventory: never delete while paginating, never follow entries added later.
@@ -262,8 +288,8 @@ final class DavFiles {
                 if (item.directory()) {
                     if (provider.type() == StorageType.S3 && lookup(path) == null) continue;
                     if (provider.type() == StorageType.WEBDAV) {
-                        provider.deleteDavCollection(path.bucket(),path.path());
-                    } else provider.change(new Change(Action.RMDIR,path.bucket(),path.parent(),path.name(),true,null));
+                        provider.deleteDavCollection(path.bucket(),path.physical());
+                    } else provider.change(new Change(Action.RMDIR,path.bucket(),path.physicalParent(),path.name(),true,null));
                 } else {
                     var dir = parent(path);
                     if (!dir.equals(checked)) {
@@ -301,15 +327,16 @@ final class DavFiles {
         var versions = new HashMap<DavPath,DavRead.Info>();
         for (var entry : tree.entrySet()) {
             DavPath from = entry.getKey();
-            DavPath next = new DavPath(to.base(),to.location(),dest.path() + from.path().substring(source.path().length()));
+            DavPath next = new DavPath(to.base(),to.location(),dest.path() + from.path().substring(source.path().length()),to.prefix());
             try {
-                StorageBrowser.validate(next.path());
+                StorageBrowser.validate(next.physical());
                 if (entry.getValue().directory()) {
                     mkdir(next);
                     if (swap) created.put(next, new Item(next.name(),true,0));
                 }
                 else {
                     var info = DavRead.describe(provider,from,entry.getValue());
+                    io.restfs.support.Traffic.diskCheck(info.size());
                     versions.put(from,info);
                     try (var data = DavRead.open(provider,from,info,0,info.size())) {
                         if (!provider.createFile(next.destination(target != null && from.equals(source)),data,info.size(),info.type()))
@@ -349,7 +376,7 @@ final class DavFiles {
             }
             var retired = new LinkedHashMap<DavPath,Item>();
             previous.forEach((old, value) -> retired.put(new DavPath(backup.base(), backup.location(),
-                    backup.path() + old.path().substring(to.path().length())), value));
+                    backup.path() + old.path().substring(to.path().length()),backup.prefix()), value));
             removeTree(retired);
             if (!failures.isEmpty()) return;
         }

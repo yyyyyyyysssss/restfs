@@ -22,6 +22,8 @@ import java.util.concurrent.atomic.AtomicLong;
 @Order(-120)
 public class RequestLogFilter extends OncePerRequestFilter {
     public static final String HEADER = "X-Request-Id";
+    @org.springframework.beans.factory.annotation.Autowired
+    private Traffic traffic;
     private final MeterRegistry meters;
     private final boolean enabled;
     private final double sample;
@@ -59,6 +61,7 @@ public class RequestLogFilter extends OncePerRequestFilter {
         var ctx = (RequestLog) req.getAttribute(RequestLog.ATTRIBUTE);
         if (ctx == null) {
             ctx = new RequestLog(req);
+            if (traffic != null) ctx.budget = traffic.new Budget();
             req.setAttribute(RequestLog.ATTRIBUTE, ctx);
             res.setHeader(HEADER, ctx.rid);
         }
@@ -101,6 +104,7 @@ public class RequestLogFilter extends OncePerRequestFilter {
 
         void complete() {
             if (!ctx.finished.compareAndSet(false, true)) return;
+            if (ctx.budget != null) ctx.budget.close();
             int status = res.getStatus();
             if (failed && !res.isCommitted() && status < 400) status = 500;
             recordRequest(ctx, req, status);

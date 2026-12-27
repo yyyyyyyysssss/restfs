@@ -1,146 +1,182 @@
 <div align="center">
 
-<img src="restfs-console/public/mark.svg" width="76" alt="RestFS Logo" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.png" />
+  <img src="docs/images/banner-light.png" width="100%" alt="RestFS — One API. Any Storage. 一套文件 API，接入本地磁盘、NAS 和对象存储。" />
+</picture>
 
-# RestFS
+[![License](https://img.shields.io/badge/License-Apache_2.0-6556ec)](LICENSE)
+[![Docker Compose](https://img.shields.io/badge/Docker-Compose-1677e8)](deploy/DEPLOY.md)
+[![SDK](https://img.shields.io/badge/SDK-TypeScript_%C2%B7_Kotlin-087f76)](#接入应用)
 
-**轻量、可自托管的多后端文件中心与直传网关**
+**RestFS 是一款可自托管的文件服务，内置 Web 控制台、WebDAV 服务端和多端 SDK。**<br/>
+业务后端负责授权，浏览器或 App 把文件直接传给 RestFS。
 
-统一管理本地磁盘、MinIO / S3、SMB、SFTP 与 WebDAV，自带 Web 控制台与多端 SDK，<br/>
-让你的业务系统 5 分钟拥有安全直传、分片断点续传、秒传去重与按需缩略图能力。
+[快速启动](#快速启动) · [接入应用](#接入应用) · [支持的存储](#支持的存储) · [挂载网络盘](#挂载网络盘) · [开发指南](docs/development.md) · [部署指南](deploy/DEPLOY.md)
 
-[![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
-[![Java](https://img.shields.io/badge/Java-21-orange.svg)](#技术栈与模块)
-[![Storage](https://img.shields.io/badge/Storage-Local%20%7C%20S3%20%7C%20SMB%20%7C%20SFTP%20%7C%20WebDAV-0ea5e9.svg)](#核心特性)
-[![Database](https://img.shields.io/badge/Database-SQLite%20%7C%20MySQL-10b981.svg)](#快速启动)
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/images/dark.png" />
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/gallery.png" />
+  <img src="docs/images/console.gif" width="100%" alt="RestFS 控制台实录，拖放上传两个文件、切换网格和列表、打开图片预览、浏览应用与存储、查看概览并切换主题" />
+</picture>
 
-[核心特性](#核心特性) · [界面预览](#界面预览) · [工作原理](#工作原理) · [快速启动](#快速启动) · [SDK 与接入](#sdk-与接入) · [部署指南](deploy/DEPLOY.md)
-
-<br/>
-
-<img src="docs/images/console.gif" width="100%" alt="RestFS 控制台实录：上传图片、查看原图、生成限时分享链接与切换深色模式" />
-
-<sub>控制台实录 · 拖拽上传 → 原图预览 → 限时分享链接 → 深浅主题切换</sub>
+<sub>拖放上传　→　切换视图　→　预览图片　→　管理应用与存储　→　查看概览　→　切换主题</sub>
 
 </div>
 
----
-
-## 核心特性
-
-| 能力 | 说明 |
-| --- | --- |
-| **多存储后端统一路由** | 内置本地磁盘存储，支持在控制台动态接入 **MinIO / S3 兼容存储、SMB、SFTP、WebDAV**，通过应用逻辑空间路由上传，按应用隔离托管目录。管理员可通过存储浏览器直接查看和操作物理文件。 |
-| **[WebDAV 服务端](docs/webdav-server.md)** | 应用可选择关闭、只读或读写。使用 AppId 和 AppSecret 连接 HTTPS 入口 `/dav/` 或 `/dav/{space}/`，直接访问绑定目录中的物理文件。读写模式允许覆盖和递归删除共享文件，独立于 SDK 权限。 |
-| **S3 直连下载** | 可按实例开启 302 预签名跳转，让客户端直接从对象存储下载原文件或播放视频。默认由 RestFS 代理。控制台可单独测试浏览器直连、跨域和 Range 读取。 |
-| **SMB 网络共享** | 支持 SMB 2/3 自动发现共享、多选接入和手动指定共享，支持按偏移读取和并发分片写入，分片直接写入 NAS 临时文件，完成后在共享内改名，读回校验各分片后登记。 |
-| **零中转安全直传** | `AppSecret` 仅留在业务后端；后端本地 HMAC 自签限时上传凭证（`UploadGrant`）与下载链接（`SignedLink`），客户端直连 RestFS 传输。 |
-| **大文件分片与断点续传** | 支持多线程分片上传、暂停/恢复、刷新页面后按断点续传，以及基于 **SHA-256** 的秒传去重与完整性校验。 |
-| **按需实时缩略图** | 上传一次原图即可按 `small` / `medium` / `large` 与目标格式动态生成缩略图，首次生成后自动缓存。 |
-| **多应用隔离与配额** | 为不同业务分配独立 `AppId`，细粒度控制权限、默认可见性（公开/私有）、单文件大小上限与可用存储桶。 |
-| **极简部署，按需扩展** | 单个一体化 Docker 镜像内置前端控制台与后端；**默认 SQLite 零配置单机启动**，切换 **MySQL** 即可多节点集群部署。 |
-
----
-
-## 界面预览
-
-同一套控制台同时适配桌面端与移动端，支持深浅色主题、网格/列表切换、文件筛选、传输队列与目录浏览器。
-
-<table>
-  <tr>
-    <td width="73%" valign="top">
-      <a href="docs/images/gallery.png"><picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/images/dark.png" />
-        <img src="docs/images/gallery.png" width="100%" alt="RestFS 桌面端文件空间" />
-      </picture></a>
-    </td>
-    <td width="27%" valign="top">
-      <a href="docs/images/phone.png"><img src="docs/images/phone.png" width="100%" alt="RestFS 移动端文件空间" /></a>
-    </td>
-  </tr>
-</table>
-
 <details>
-<summary><strong>展开查看空间概览与统计页</strong>（近 7/30 天上传趋势、按应用/存储/类型分布）</summary>
-<br/>
-<img src="docs/images/stats.png" width="100%" alt="RestFS 空间概览与存储分布" />
+<summary>查看移动端界面</summary>
+
+<p align="center">
+  <a href="docs/images/phone.png"><img src="docs/images/phone.png" width="320" alt="RestFS 移动端文件空间" /></a>
+</p>
+
 </details>
 
----
+## 从本地磁盘换到 NAS，上传代码不用改
 
-## 工作原理
+假设你正在开发一个课程平台。起初，视频保存在服务器本地。后来磁盘快满了，你希望把新视频存到 NAS，学生还能照常观看以前的课程。
 
-业务后端只需完成用户鉴权并在本地签发短时令牌（零网络往返），大文件流量不经过业务服务器：
+在 RestFS 里，应用可以用 `media` 这样的名字指定存储空间。切换前后，上传代码都一样。
 
-```mermaid
-flowchart LR
-    Client["客户端 (Web / App / Desktop)"]
-    Backend["你的业务后端 (仅保管 AppSecret)"]
-    RestFS["RestFS 服务 (校验签名 / 分片 / 缩略图)"]
-    Storage["存储后端 (Local / S3 / SMB / SFTP / WebDAV)"]
-
-    Client -- "1. 申请上传/下载授权" --> Backend
-    Backend -- "2. 本地自签 Grant / SignedLink" --> Client
-    Client -- "3. 携带凭证直传 / Range 播放" --> RestFS
-    RestFS -- "4. 路由读写对象" --> Storage
+```ts
+const video = await client.upload(file, { space: 'media' })
 ```
 
----
+在控制台的「应用 → 多存储分流」中，把 `media` 从本地目录改到 NAS 共享目录即可。
+
+| 切换时的文件状态 | 切换后 |
+| --- | --- |
+| 新发起的上传 | 写入 NAS |
+| 已经开始的分片上传 | 继续写入原来的本地目录 |
+| 已发布的课程视频 | 仍可用原文件 ID 从本地读取 |
+
+切换目标不会搬迁历史文件。请保留原存储和读取权限。只有一个存储位置时，选好应用的默认存储，直接调用 `client.upload(file)` 即可。[了解应用逻辑空间](docs/development.md#应用逻辑空间)
+
+## RestFS 能解决什么问题？
+
+| 开发和运维中的问题 | RestFS 的做法 |
+| --- | --- |
+| 大文件上传占满业务服务器带宽 | 后端本地签发短期凭证，文件流量直接进入 RestFS。 |
+| 视频传到一半断网，刷新后又得重来 | SDK 支持分片、暂停和续传。刷新后重新选择原文件，可从已完成的分片继续。 |
+| 同一份素材反复上传 | 用 SHA-256 和文件大小查重，命中后可复用已有文件 ID。 |
+| 图片列表加载慢，视频拖动时要重新下载 | 按需生成并缓存缩略图，视频支持 HTTP Range 读取。 |
+| 想临时分享一份私有附件 | 生成有时效的下载链接，原文件可保持私有。 |
+| 多个项目共用存储，权限和上传限制不同 | 每个应用独立配置凭证、可用空间、操作权限、默认可见性和单文件大小上限。 |
 
 ## 快速启动
 
-> 当前存储架构使用新的 `app_space` 表。本地文件存入所选目录下的 `app-<appId>/`，远程存储使用 `.restfs/app-<appId>/`。请使用新数据库和独立存储目录，启动时不会迁移旧数据。
-
-默认以 **SQLite 单机模式** 一键启动（自动建表、初始化本地存储与登录令牌）：
+准备好 Git、启用 BuildKit 的 Docker Engine 和 Docker Compose v2.20+。默认使用 SQLite 和本地磁盘，无需准备外部数据库或配置 `.env`。
 
 ```bash
 git clone https://github.com/yyyyyyyysssss/restfs.git
 cd restfs/deploy
-docker compose up -d --build
+docker compose up -d --build --wait --wait-timeout 180
+docker compose exec restfs cat /data/state/admin-token
 ```
 
-1. 获取自动生成的控制台登录令牌：
-   ```bash
-   docker compose exec restfs cat /data/state/admin-token
-   ```
-2. 浏览器打开 [http://localhost:7378/console/](http://localhost:7378/console/)，输入令牌登录。
-3. 需要多节点集群、接入外部 MySQL 或配置 HTTPS 反向代理，请参阅 **[部署指南](deploy/DEPLOY.md)**。
+1. 打开 [RestFS 控制台](http://localhost:7378/console/)，用最后一条命令输出的管理员令牌登录。
+2. 进入「应用」，创建一个应用并选择默认存储。要接入 SDK，请保存创建时显示的 `AppId` 和 `AppSecret`。
+3. 点击应用卡片进入「文件」，拖入一张图片，打开预览，再生成一个限时分享链接。
 
 > [!IMPORTANT]
-> 请妥善备份主密钥 `RESTFS_MASTER_KEY`（SQLite 模式下位于 `/data/state/master-key`），恢复数据库时需要它来解密应用与外部存储凭证。
+> 默认只监听本机。请使用空数据库和独立数据目录。备份数据时，另行保管主密钥，默认位于 `/data/state/master-key`。恢复已保存的应用和存储凭证需要原主密钥。
 
----
+[指定数据目录](deploy/DEPLOY.md#data) · [使用 MySQL](deploy/DEPLOY.md#mysql) · [配置 HTTPS](deploy/DEPLOY.md#https) · [部署多节点](deploy/DEPLOY.md#cluster) · [备份与恢复](deploy/DEPLOY.md#backup)
 
-## SDK 与接入
+## 接入应用
 
-在控制台「应用 → 默认存储」中选择实例及目录或桶，上传时即可省略 `space`。需要分流时，在「多存储分流」添加 SDK 标识和目标。标识不参与目录路径。可在控制台将 `media` 从本地切换到 NAS，原文件仍按文件 ID 从原位置读取。已创建的分片任务也保留原位置。
+### 浏览器和 App 直传
 
-- JavaScript 可调用 `client.upload(file, {space: 'media'})`。
-- Kotlin 可传 `UploadOptions(space = "media")`。
-- 业务后端签发上传凭证时可只指定 `space`，也可以使用应用默认值。详见[应用逻辑空间](docs/development.md#应用逻辑空间)。
+用户先向你的业务后端申请上传。后端校验用户权限、目标空间和文件大小后，在本地签发短期上传凭证。**业务后端只处理授权请求，文件内容直接传给 RestFS。**
 
-提供官方 TypeScript / JavaScript 与 Kotlin Multiplatform（兼容纯 Java、Android、iOS）SDK：
-
-| 模块 | 适用平台 | 说明与示例 |
-| --- | --- | --- |
-| [**restfs-sdk-js**](restfs-sdk-js/) | 浏览器 / Node.js | 分片上传、进度/暂停/续传、Node 端本地自签 · [浏览器示例](examples/javascript/browser.ts) · [Node 示例](examples/javascript/node.mjs) |
-| [**restfs-sdk-kotlin**](restfs-sdk-kotlin/) | Kotlin / Java / Android / iOS | 协程客户端 + Java 阻塞封装 `BlockingRestFsClient` + 本地自签 `RestFsBackend` · [Java 示例](examples/java/Upload.java) |
-| **HTTP API** | 任意语言 | 标准 RESTful 接口与 HMAC-SHA256 签名协议 · [开发与接口文档](docs/development.md) |
-
----
-
-## 技术栈与模块
-
-```text
-restfs/
-├── restfs-server/      # Java 21 + Spring Boot 4 + MyBatis-Plus（核心文件服务与多存储适配器）
-├── restfs-console/     # React + TypeScript + Ant Design（内嵌式管理与文件控制台）
-├── restfs-sdk-js/      # TypeScript / ESM SDK（浏览器 + Node.js）
-├── restfs-sdk-kotlin/  # Kotlin Multiplatform SDK（JVM / Java / Android / iOS）
-├── deploy/             # 一体化轻量 Dockerfile、Docker Compose、MySQL & SQLite 建表 SQL
-└── docs/               # 架构与接口开发文档
+```mermaid
+sequenceDiagram
+    participant C as 浏览器或 App
+    participant B as 业务后端
+    participant R as RestFS
+    participant S as 存储
+    C->>B: 申请上传
+    B-->>C: 返回短期上传凭证
+    C->>R: 携带凭证上传文件
+    R->>S: 写入指定空间
+    S-->>R: 写入完成
+    R-->>C: 返回文件 ID
 ```
 
-## 开源许可
+`AppSecret` 只保存在可信后端。[浏览器示例](examples/javascript/browser.ts) 中的 `/api/file/upload-token` 由你的业务后端提供，具体签发方式见[本地自签名](docs/development.md#本地自签名)。
 
-本项目采用 [Apache License 2.0](LICENSE) 开源许可，允许商业使用、修改与闭源集成。
+### 用 Node.js 上传第一个文件
+
+在可信的开发机上使用 Node.js 22，从仓库根目录构建 JS SDK。若刚执行完上面的启动命令，先用 `cd ..` 返回仓库根目录。
+
+```bash
+npm ci
+npm run build -w @restfs/sdk
+```
+
+在 Bash 中输入刚创建的应用凭证。以下示例向默认存储上传一个小文本文件，并输出文件 ID。
+
+```bash
+read -r -p 'AppId: ' RESTFS_APP_ID
+read -rs -p 'AppSecret: ' RESTFS_APP_SECRET
+echo
+RESTFS_APP_ID="$RESTFS_APP_ID" RESTFS_APP_SECRET="$RESTFS_APP_SECRET" node --input-type=module <<'JS'
+import { NodeRestFsClient } from '@restfs/sdk/node'
+
+const client = new NodeRestFsClient({
+  endpoint: 'http://127.0.0.1:7378',
+  appId: process.env.RESTFS_APP_ID,
+  appSecret: process.env.RESTFS_APP_SECRET,
+})
+
+const file = new File(['Hello, RestFS!'], 'hello.txt', { type: 'text/plain' })
+const stored = await client.upload(file)
+console.log(stored.id)
+JS
+unset RESTFS_APP_ID RESTFS_APP_SECRET
+```
+
+回到控制台，刷新该应用的文件列表，就能看到 `hello.txt`。
+
+| 平台 | SDK 与示例 |
+| --- | --- |
+| JavaScript / TypeScript | [JS SDK](restfs-sdk-js/) · [浏览器上传、暂停和续传](examples/javascript/browser.ts) · [Node.js 上传本地文件](examples/javascript/node.mjs) |
+| Java / Kotlin / Android / iOS | [Kotlin Multiplatform SDK](restfs-sdk-kotlin/) · [Java 上传与限时下载](examples/java/Upload.java) |
+| 其他语言 | [HTTP API](docs/development.md#http-api) · [断点续传](docs/development.md#上传重试与断点续传) · [缩略图](docs/development.md#缩略图) · [Range 读取](docs/development.md#http-字节范围) |
+
+## 多个应用共用一套服务，怎么分配资源？
+
+在「概览 → 节点资源」设置节点总带宽，在应用和存储卡片分别限制上传、下载和并发。应用的托管容量与文件数配额跨节点共享，分片上传会先预留空间。还可以为 WebDAV 设置专属目录，单独控制覆盖、复制、移动和删除。[查看配置与限制](deploy/DEPLOY.md#资源管控)
+
+## 支持的存储
+
+| 存储 | 接入方式 |
+| --- | --- |
+| 本地磁盘 | 使用服务器目录或容器挂载的数据卷，默认开箱可用。 |
+| S3 / MinIO | 按桶接入。默认由 RestFS 代理下载，可按实例启用预签名直连下载，让客户端从对象存储读取文件。 |
+| SMB | 连接 NAS 或 Windows 的 SMB 2/3 共享，支持发现和选择共享。 |
+| SFTP | 通过 SSH 文件传输协议接入远程目录。 |
+| WebDAV | 把已有的 WebDAV 服务作为存储后端，映射根目录或子目录。 |
+
+控制台的**「文件」**按应用展示原始文件名，**「浏览器」**展示底层存储的实际目录和对象名。托管文件在 S3 中使用 `app-<appId>/<对象名>`，其余内置后端默认使用 `app-<appId>/<对象 ID 前两位>/<对象名>`。[查看存储配置与路径规则](docs/development.md#多-bucket-与存储实例)
+
+## 挂载网络盘
+
+RestFS 也可以作为 WebDAV 服务端。想用 RaiDrive 等客户端访问已接入的目录时，在「应用」里开启 WebDAV，先选择**只读**并生成独立密码。
+
+| 客户端设置 | 填写内容 |
+| --- | --- |
+| 地址 | `https://files.example.com/dav/`，将域名换成你的服务地址 |
+| 指定空间 | `/dav/default/`，或已配置的 `/dav/media/` |
+| 用户名 | 应用的 `AppId` |
+| 密码 | 独立 WebDAV 密码，也可在应用中选择使用 `AppSecret` |
+
+> [!WARNING]
+> WebDAV 访问的是绑定目录中的物理文件。开启读写后，客户端可以覆盖文件和递归删除目录。建议先用专用目录测试，并通过 HTTPS 连接。[配置与排障](deploy/DEPLOY.md#webdav)
+
+## 参与开发
+
+[本地开发](docs/development.md#本地开发) · [Java 21 / Spring Boot 服务端](restfs-server/) · [React / TypeScript 控制台](restfs-console/) · [生成首页素材](tools/showcase/) · [提交问题](https://github.com/yyyyyyyysssss/restfs/issues)
+
+RestFS 采用 [Apache License 2.0](LICENSE) 开源。

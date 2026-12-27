@@ -22,6 +22,7 @@
 !package.json
 !package-lock.json
 !deploy/
+!deploy/entrypoint.sh
 **/node_modules
 **/target
 **/dist

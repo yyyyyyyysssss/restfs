@@ -137,7 +137,7 @@ class WebDavTests {
             var first = dav.writePart(key,id,1, 0,() -> new ByteArrayInputStream("p1".getBytes(UTF_8)),2);
             dav.complete(key,id,List.of(new StorageProvider.Part(1,first,2),new StorageProvider.Part(2,second,2)), "text/plain");
             dav.afterComplete(key,id);
-            assertEquals("p1p2",new String(data.get("/dav/.restfs/app-alpha/aa/aa/"+key.key()),UTF_8));
+            assertEquals("p1p2",new String(data.get("/dav/app-alpha/aa/"+key.key()),UTF_8));
             dav.delete(key);
             assertEquals(1, data.size());
             dav.delete(new ObjectKey("docs", "ref", "my file.txt"));
@@ -150,8 +150,8 @@ class WebDavTests {
                     "u", "p", root, java.util.Map.of("docs", "文档", "media", "Photos"))) {
                 for (String bucket : List.of("docs", "media"))
                     multi.put(new ObjectKey(bucket, key.key(), null, "alpha"), "text/plain", bucket.getBytes(UTF_8));
-                assertEquals("docs", new String(data.get("/dav/文档/" + key.managedPath()), UTF_8));
-                assertEquals("media", new String(data.get("/dav/Photos/" + key.managedPath()), UTF_8));
+                assertEquals("docs", new String(data.get("/dav/文档/app-alpha/aa/" + key.key()), UTF_8));
+                assertEquals("media", new String(data.get("/dav/Photos/app-alpha/aa/" + key.key()), UTF_8));
             }
         } finally { server.stop(0); }
     }

@@ -4,6 +4,13 @@ import { ChevronDown, X, Pause, Play, Check, RotateCw, FolderUp, ListChecks } fr
 import { bytes, Application, prefs, tr, appName, useSpaces } from './api'
 import { queue, control, phases, showQueue, type Job } from './queue'
 
+function eta(seconds: number) {
+  const n = Math.ceil(seconds)
+  if (n < 60) return n + 's'
+  if (n < 3600) return Math.floor(n / 60) + 'm ' + n % 60 + 's'
+  return Math.floor(n / 3600) + 'h ' + Math.floor(n / 60) % 60 + 'm'
+}
+
 export function Transfers({ apps, panel = false }: { apps: Application[]; panel?: boolean }) {
   const space = useSpaces()
   const app = prefs(s => s.app)
@@ -52,7 +59,7 @@ export function Transfers({ apps, panel = false }: { apps: Application[]; panel?
       <div className="queue-scroll">
         {!jobs.length && <div className="blank">{tr('还没有传输任务', 'No transfers yet')}</div>}
         {jobs.map((j) => (
-          <div className="job" key={j.key}>
+          <div className="job" data-phase={j.phase} key={j.key}>
             <div className="line">
               {j.phase === 'COMPLETED' || j.target.mode === 'DIRECT'
                 ? <button type="button" className="grow ellipsis job-link" title={tr('查看位置','Show location')}
@@ -96,8 +103,8 @@ export function Transfers({ apps, panel = false }: { apps: Application[]; panel?
               )}
             </div>
             <Progress
-              percent={j.phase === 'COMPLETED' ? 100 : Math.floor(j.progress?.percent || 0)}
-              status={j.phase === 'FAILED' ? 'exception' : j.phase === 'UPLOADING' ? 'active' : undefined}
+              percent={j.phase === 'COMPLETED' ? 100 : Math.min(99, j.progress?.percent || 0)}
+              status={j.phase === 'FAILED' ? 'exception' : ['UPLOADING','MERGING','CHECKING'].includes(j.phase) ? 'active' : j.phase === 'COMPLETED' ? 'success' : 'normal'}
               size="small"
               showInfo={false}
             />
@@ -106,17 +113,25 @@ export function Transfers({ apps, panel = false }: { apps: Application[]; panel?
                 <span className="job-target">{j.target.mode === 'DIRECT'
                   ? [space(j.target.storageId, j.target.bucket), j.target.path].filter(Boolean).join(' / ')
                   : appName(apps, j.target.appId) + ' / ' + (j.target.label || j.target.space)}</span> · {phases()[j.phase]}{' '}
-                {j.progress && Math.floor(j.progress.percent) + '%'}
+                {j.progress && (j.phase === 'COMPLETED' ? 100 : Math.min(99,Math.floor(j.progress.percent*10)/10)) + '%'}
               </small>
-              {j.progress && j.phase === 'UPLOADING' && (j.progress.percent >= 100 && j.task?.uploadId
-                ? <small>{tr('存储写入中', 'Writing to storage')} · {j.progress.completedParts}/{j.progress.totalParts}</small>
-                : <small>{bytes(j.progress.speed)}/s {j.progress.remainingSeconds ? ' · ' + Math.ceil(j.progress.remainingSeconds) + 's' : ''}</small>)}
               {j.error && (
                 <Tooltip title={j.error}>
                   <small className="danger ellipsis">{j.error}</small>
                 </Tooltip>
               )}
             </div>
+            {j.progress && j.phase === 'UPLOADING' && <small className="job-stats">
+              <span title={tr('服务端已确认 ', 'Confirmed ') + bytes(j.progress.confirmedBytes)}>
+                {bytes(j.progress.uploadedBytes)} / {bytes(j.progress.totalBytes)}
+              </span>
+              {j.progress.uploadedBytes >= j.progress.totalBytes
+                ? <span>{tr('等待确认','Awaiting confirmation')} · {j.progress.completedParts}/{j.progress.totalParts}</span>
+                : j.progress.speed > 0
+                  ? <span><strong>{bytes(j.progress.speed)}/s</strong>{j.progress.remainingSeconds
+                    ? ' · ' + tr('约 ', '~') + eta(j.progress.remainingSeconds) : ''}</span>
+                  : <span>{tr('等待传输','Waiting for data')}</span>}
+            </small>}
           </div>
         ))}
       </div>

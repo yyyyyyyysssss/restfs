@@ -68,10 +68,9 @@ final class ManagedStorage implements StorageProvider {
             directories.retire(namespace);
             return;
         }
-        // Uploads may create the application directory and both shard directories.
+        // Uploads may create the application directory and any shard directories.
         boolean managed = object.externalPath() == null;
-        String path = object.externalPath();
-        if (managed) path = type() == StorageType.LOCAL ? object.localPath() : object.managedPath();
+        String path = managed ? managedLayout().path(object) : object.externalPath();
         String parent = path.substring(0, Math.max(0, path.lastIndexOf('/')));
         directories.invalidate(namespace, object.bucket(), parent, managed);
     }
@@ -162,6 +161,7 @@ final class ManagedStorage implements StorageProvider {
         } finally { release(); }
     }
 
+    @Override public ManagedLayout managedLayout() { return delegate.managedLayout(); }
     @Override public PaginationStrategy paginationStrategy() { return delegate.paginationStrategy(); }
 
     @Override public Page browse(String bucket, String path, String cursor, int limit, boolean refresh) {

@@ -1,5 +1,5 @@
 import {
-  RestFsClient,
+  RestFsClient, UploadMeter, uploadPlan, transferTimeout, type UploadHint,
   fullHash,
   type UploadTask,
   type UploadCheckpoint,
@@ -69,11 +69,14 @@ function schedule() {
     if (j.phase === 'WAITING' && j.file && !running.has(j.key)) void transfer(j)
   }
 }
-const blockSize = 8 * 1024 * 1024
-
 async function direct(j: Job, dest: Direct) {
   const file = j.file!
   const base = 'storages/' + dest.storageId + '/objects'
+  const hint = await cache.fetchQuery({
+    queryKey:['upload-hint',dest.storageId], staleTime: 3000,
+    queryFn: () => api<UploadHint>('resources/upload-hint?storageId=' + encodeURIComponent(dest.storageId)),
+  })
+  const {rate,partSize:blockSize} = uploadPlan(hint,file.size)
   const multipart = file.size > blockSize
   const checksum = multipart ? j.checksum || await fullHash(file) : undefined
   const params = new URLSearchParams({ bucket:dest.bucket, path:dest.path, name:j.name })
@@ -86,28 +89,35 @@ async function direct(j: Job, dest: Direct) {
   }
   let offset = 0
   let suffix = 1
+  const totalParts = Math.ceil(file.size/blockSize) || 1
+  const render = () => patch(j.key, {progress:meter.sample('UPLOADING',file.size,offset,Math.floor(offset/blockSize),totalParts)})
+  const meter = new UploadMeter(rate, render)
   while (find(j.key) && !['CANCELED','PAUSED'].includes(find(j.key)!.phase)) {
     const body = multipart ? file.slice(offset,offset + blockSize) : file
     if (multipart) params.set('offset',String(offset))
-    const start = performance.now()
     const req = new XMLHttpRequest()
     await new Promise<void>((resolve, reject) => {
       req.open('PUT', '/api/v1/admin/' + base + '?' + params)
       req.setRequestHeader('Content-Type','application/octet-stream')
       req.setRequestHeader('X-RestFS-CSRF', cache.getQueryData<Session>(who)?.csrf || '')
       req.responseType = 'json'
+      meter.sent(1,0,offset)
+      render()
       req.upload.onprogress = e => {
-        const speed = e.loaded * 1000 / Math.max(1, performance.now() - start)
-        const sent = offset + e.loaded
-        patch(j.key, { progress: { phase:'UPLOADING', totalBytes:file.size, uploadedBytes:sent,
-          confirmedBytes:offset, completedParts:Math.floor(offset/blockSize), totalParts:Math.ceil(file.size/blockSize),
-          percent:Math.min(99,sent * 100 / (file.size || 1)), speed,
-          remainingSeconds:speed ? (file.size-sent)/speed : undefined } })
+        meter.sent(1,Math.min(e.loaded,body.size),offset)
+        render()
       }
+      req.timeout = transferTimeout(body.size,rate) || 2 * 60 * 60 * 1000
+      req.ontimeout = () => reject(Error(tr('上传超时','Upload timed out')))
       req.onerror = () => reject(Error(tr('连接失败','Network error')))
       req.onabort = req.onload = () => resolve()
       patch(j.key, { request:req, phase:'UPLOADING' })
       req.send(body)
+    }).finally(() => {
+      const next = req.status === 202 ? Number(req.getResponseHeader('Upload-Offset')) : file.size
+      if ((req.status === 201 || req.status === 202) && next > offset && next <= file.size)
+        meter.acknowledge(1,next)
+      else meter.stop()
     })
     if (req.status === 0) return
     if (req.status === 401) window.dispatchEvent(new Event('restfs-logout'))
@@ -137,7 +147,8 @@ async function direct(j: Job, dest: Direct) {
       continue
     }
     if (req.status !== 201) throw Error(req.response?.message || 'HTTP ' + req.status)
-    patch(j.key, { phase:'COMPLETED', file:undefined, request:undefined })
+    patch(j.key, { phase:'COMPLETED', file:undefined, request:undefined,
+      progress:meter.sample('COMPLETED',file.size,file.size,totalParts,totalParts) })
     invalidate(base)
     return
   }
@@ -155,8 +166,8 @@ async function transfer(j: Job) {
       space:j.target.space,
       visibility:j.target.visibility, deduplicate:j.target.deduplicate,
       onProgress: (progress: UploadProgress) => {
-        if (progress.phase !== 'CANCELED' && find(j.key)?.task === task)
-          patch(j.key, { progress, phase: progress.phase })
+        if (progress.phase === 'CANCELED' || find(j.key)?.task !== task) return
+        patch(j.key, { progress, phase: progress.phase })
       },
     }
     task = j.cp

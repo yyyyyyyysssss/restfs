@@ -48,13 +48,27 @@ class DirectoryCacheTests {
         storage.upload(key, "text/plain", () -> new java.io.ByteArrayInputStream(new byte[]{1}), 1);
         assertFalse(Files.exists(root.resolve("docs/.restfs")));
         assertEquals("app-demo", storage.browse("docs", "", null).items().getFirst().name());
-        String folder = "app-demo/aa/aa";
+        String folder = "app-demo/aa";
         assertEquals(key.key(), storage.browse("docs", folder, null).items().getFirst().name());
         storage.change(new Change(Action.RENAME, "docs", folder, key.key(), false, "test.upload"));
         assertEquals("test.upload", storage.browse("docs", folder, null).items().getFirst().name());
         assertTrue(storage.createFile(new Destination("docs", folder, key.key() + ".thumb-128.jpg"),
                 new java.io.ByteArrayInputStream(new byte[]{2}), 1, "image/jpeg"));
         assertEquals(2, storage.browse("docs", folder, null).items().size());
+    }
+
+    @Test void customLayoutIsUsedForWritesAndDirectoryInvalidation() throws java.io.IOException {
+        var storage = new ManagedStorage(new LocalStorageProvider(root.toString()) {
+            @Override public ManagedLayout managedLayout() { return new ManagedLayout(2); }
+        });
+        var key = new ObjectKey("docs", "ab12" + "0".repeat(28), null, "demo");
+        String folder = "app-demo/ab/12";
+        Files.createDirectories(root.resolve("docs").resolve(folder));
+        assertTrue(storage.browse("docs", folder, null).items().isEmpty());
+        storage.upload(key, "text/plain", () -> new java.io.ByteArrayInputStream(new byte[]{1}), 1);
+        assertEquals(key.key(), storage.browse("docs", folder, null).items().getFirst().name());
+        storage.delete(key);
+        assertTrue(storage.browse("docs", folder, null).items().isEmpty());
     }
 
     @Test void overflowKeepsOnlyTheRequestedPageAndRescans() {

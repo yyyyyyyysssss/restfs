@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import type { Session } from '@restfs/sdk'
+import { ResourceButton } from './Resources'
 import { FileSummary, Group, Properties, SidePanel } from './SidePanel'
 import { useRef, useState } from 'react'
 import {
@@ -321,7 +322,7 @@ export function Applications({ apps, config }: Props) {
               className={'surface lift res-card' + (active ? '' : ' is-disabled')}
               key={a.appId}
               onClick={cardClick(enterFiles)}
-              style={{ animationDelay: i * 35 + 'ms' }}
+              style={{ animationDelay: Math.min(i, 6) * 25 + 'ms' }}
             >
               <div className="res-head">
                 <span className="res-icon">
@@ -400,6 +401,7 @@ export function Applications({ apps, config }: Props) {
                   <Button type="text" size="small" onClick={() => setEditor(a)}>
                     {tr('编辑', 'Edit')}
                   </Button>
+                  <ResourceButton kind="app" id={a.appId} label={appLabel(a)} />
                   <Button type="text" size="small" icon={<KeyRound size={13} />} onClick={() => rotate(a)}>
                     {tr('重置密钥', 'Reset key')}
                   </Button>
@@ -1024,7 +1026,7 @@ export function Storage({ config, apps }: Props) {
               className={'surface lift res-card' + (row.primary ? ' is-primary' : '') + (row.enabled ? '' : ' is-disabled')}
               onClick={row.enabled ? cardClick(browse) : undefined}
               key={row.storageId}
-              style={{ animationDelay: i * 35 + 'ms' }}
+              style={{ animationDelay: Math.min(i, 6) * 25 + 'ms' }}
             >
               <div className="res-head">
                 <span className="res-icon">
@@ -1095,6 +1097,7 @@ export function Storage({ config, apps }: Props) {
                   <Button type="text" size="small" onClick={() => open(row)}>
                     {tr('配置与测试', 'Configure')}
                   </Button>
+                  <ResourceButton kind="storage" id={row.storageId} label={row.name} />
                   <Dropdown menu={{ items: menuItems }} trigger={['click']} placement="bottomLeft">
                     <Button
                       type="text"

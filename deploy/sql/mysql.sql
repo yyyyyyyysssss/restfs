@@ -1,5 +1,5 @@
 -- RestFS MySQL 8.0+ 初始化建表脚本
--- 默认情况下 RestFS 启动时会自动执行内嵌建表脚本；如需人工提前建库建表（例如受限 DBA 权限），可直接执行本文件。
+-- Docker 中的 MySQL 模式默认不建表。首次启动前在空库执行本文件，或仅首次设置 RESTFS_SQL_INIT_MODE=always。
 -- 推荐建库语句：
 --   CREATE DATABASE IF NOT EXISTS restfs DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 --   USE restfs;
@@ -37,6 +37,11 @@ CREATE TABLE IF NOT EXISTS app_space (
     space_code VARCHAR(64) NOT NULL DEFAULT 'default',
     PRIMARY KEY (app_id, space_code),
     INDEX idx_app_space_instance (storage_id)
+);
+
+CREATE TABLE IF NOT EXISTS resource_policy (
+    scope_key VARCHAR(100) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY NOT NULL,
+    settings TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS app_webdav_password (

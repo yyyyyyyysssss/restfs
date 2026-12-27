@@ -50,6 +50,8 @@ public class FileAccessHandler {
     private ResponseEntity<StreamingResponseBody> read(HttpServletRequest request, FileObject file,
             boolean download, boolean signed, byte[] generated, boolean original) {
         io.restfs.support.RequestLog.resource(file.getFileId());
+        boolean proxy = request.getMethod().equals("GET") &&
+                io.restfs.support.Traffic.download(file.getAppId(),file.getStorageId());
         boolean reliable = true;
         boolean mutable = false;
         if (original && file.getExternalPath() != null) {
@@ -98,7 +100,7 @@ public class FileAccessHandler {
         if (download) headers.setContentDisposition(ContentDisposition.attachment()
                 .filename(file.getOriginalName(), StandardCharsets.UTF_8).build());
         // S3 cannot honor multipart ranges or RestFS-specific conditional validators.
-        if (original && file.getExternalPath() == null && (download || safePreview(type))
+        if (!proxy && original && file.getExternalPath() == null && (download || safePreview(type))
                 && HttpMethod.GET.matches(request.getMethod())
                 && (range == null || partial && !range.contains(","))
                 && request.getHeader(HttpHeaders.IF_RANGE) == null

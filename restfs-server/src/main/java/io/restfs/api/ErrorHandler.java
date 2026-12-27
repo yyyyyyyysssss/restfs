@@ -49,6 +49,8 @@ public class ErrorHandler {
             return null;
         }
         prepareJson(response);
+        if (ex instanceof ApiException api && api.getCode() == ErrorCode.RATE_LIMITED)
+            return ResponseEntity.status(429).header("Retry-After","1").body(new ErrorBody("RATE_LIMITED",api.getMessage()));
         if (ex instanceof ApiException api) return response(api.getCode(), api.getMessage());
         if (ex instanceof StorageException || ex instanceof DataAccessException || ex instanceof TransactionException)
             return unavailable(ex);

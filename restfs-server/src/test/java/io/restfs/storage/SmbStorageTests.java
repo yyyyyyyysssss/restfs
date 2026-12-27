@@ -290,7 +290,8 @@ class SmbStorageTests {
         when(disk.isConnected()).thenReturn(true);
         var directory = mock(Directory.class, RETURNS_DEEP_STUBS);
         when(disk.openDirectory(anyString(), any(), any(), any(), any(), any())).thenReturn(directory);
-        String target = "ab\\12\\" + KEY.key();
+        var managed = new ObjectKey(KEY.bucket(), KEY.key(), null, "demo");
+        String target = "app-demo\\ab\\" + managed.key();
         String tmp = target + ".upload";
         var file = mock(File.class, RETURNS_DEEP_STUBS);
         when(disk.openFile(eq(tmp), any(), any(), any(), any(), any())).thenReturn(file);
@@ -305,15 +306,15 @@ class SmbStorageTests {
         try (var clients = mockConstruction(SMBClient.class,
                 (client, ctx) -> when(client.connect("nas", 445)).thenReturn(connection));
              var smb = provider("/")) {
-            String id = smb.initiate(KEY, "text/plain");
-            var parts = concurrentParts(smb, KEY, id);
+            String id = smb.initiate(managed, "text/plain");
+            var parts = concurrentParts(smb, managed, id);
             assertArrayEquals("abcde".getBytes(), remote);
             verify(disk, times(2)).openFile(eq(tmp), any(), any(), argThat(s -> !s.isEmpty()),
                     eq(SMB2CreateDisposition.FILE_OPEN), any());
-            assertThrows(StorageException.class, () -> smb.complete(KEY, id, parts));
+            assertThrows(StorageException.class, () -> smb.complete(managed, id, parts));
             verify(file, never()).rename(anyString(), anyBoolean());
             when(file.getFileInformation().getStandardInformation().getEndOfFile()).thenReturn(5L);
-            smb.complete(KEY, id, parts);
+            smb.complete(managed, id, parts);
             verify(file).rename(target, false);
             verify(disk, times(2)).openFile(eq(tmp), any(), any(), eq(Set.of()),
                     eq(SMB2CreateDisposition.FILE_OPEN), any());

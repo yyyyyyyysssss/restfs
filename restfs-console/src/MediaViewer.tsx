@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, Download, Info, X } from 'lucide-react'
 import { Spin } from 'antd'
+import { reduced } from './Motion'
 import { sign, tr } from './api'
 
 export function isMedia(type: string) {
@@ -72,6 +73,16 @@ export function MediaViewer<T>({ items, selected, describe, select, details, dow
   details: (item: T) => void; download: (item: T) => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const closing = useRef(false)
+  function dismiss() {
+    const el = dialog.current
+    if (!el || reduced()) return select()
+    if (closing.current) return
+    closing.current = true
+    const exit = el.animate([{ opacity: 1, scale: '1' }, { opacity: 0, scale: '.92' }],
+      {duration: 145, easing: 'ease-in', fill: 'forwards'})
+    exit.onfinish = () => { if (el.open) select() }
+  }
   const index = items.indexOf(selected)
   const source = describe(selected)
   const move = (step: number) => {
@@ -79,11 +90,13 @@ export function MediaViewer<T>({ items, selected, describe, select, details, dow
   }
   useEffect(() => {
     const el = dialog.current!
+    const origin = document.activeElement?.closest('.file, .object-card')?.getBoundingClientRect()
+    if (origin) el.style.transformOrigin = (origin.left+origin.width/2)+'px '+(origin.top+origin.height/2)+'px'
     el.showModal()
     return () => el.close()
   }, [])
   return <dialog ref={dialog} className="media-viewer" aria-label={source.filename}
-    onCancel={() => select()} onKeyDown={e => {
+    onCancel={e => {e.preventDefault(); dismiss()}} onKeyDown={e => {
       if (e.target instanceof HTMLMediaElement) return
       if (e.key === 'ArrowLeft') move(-1)
       if (e.key === 'ArrowRight') move(1)
@@ -93,9 +106,9 @@ export function MediaViewer<T>({ items, selected, describe, select, details, dow
       {index >= 0 && <span>{index + 1} / {items.length}</span>}
       <button aria-label={tr('下载','Download')} onClick={() => download(selected)}><Download /></button>
       <button aria-label={tr('查看详情','Details')} onClick={() => { select(); details(selected) }}><Info /></button>
-      <button aria-label={tr('关闭','Close')} onClick={() => select()}><X /></button>
+      <button aria-label={tr('关闭','Close')} onClick={dismiss}><X /></button>
     </div>
-    <div className="media-stage" onClick={e => { if (e.target === e.currentTarget) select() }}>
+    <div className="media-stage" onClick={e => { if (e.target === e.currentTarget) dismiss() }}>
       <Player key={source.url || source.id} source={source} />
     </div>
     {index > 0 && <button className="media-prev" aria-label={tr('上一个','Previous')} onClick={() => move(-1)}><ChevronLeft /></button>}

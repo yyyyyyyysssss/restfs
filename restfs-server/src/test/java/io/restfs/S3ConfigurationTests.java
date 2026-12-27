@@ -49,7 +49,7 @@ import static org.junit.jupiter.api.Assertions.*;
 })
 class S3ConfigurationTests {
     private static String managed(String name) {
-        return ".restfs/app-legacy/" + name.substring(0, 2) + "/" + name.substring(2, 4) + "/" + name;
+        return "app-legacy/" + name;
     }
     private static final String PARTIAL = "a".repeat(32) + ".jpg";
     private static volatile byte[] davObject;
@@ -203,6 +203,9 @@ class S3ConfigurationTests {
         assertTrue(files.find(local.getChecksum(), 3, null, null).isEmpty());
         var cloud = uploads.simple(content, null, null);
         assertEquals("S3", cloud.getStorageId());
+        assertTrue(registry.require("SFTP").browse(remote.location().bucket(),
+                "app-legacy/" + remote.getObjectKey().substring(0, 2), null).items().stream()
+                .anyMatch(entry -> entry.name().equals(remote.getObjectKey())));
         var direct = calls.stream().filter(line -> line.contains(cloud.getObjectKey())).toList();
         assertEquals(1, direct.size());
         assertTrue(direct.getFirst().startsWith("PUT /test-bucket/" + managed(cloud.getObjectKey())));
@@ -458,7 +461,7 @@ class S3ConfigurationTests {
                     expectContinuePuts.add(uri.getPath());
                 }
                 String request = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-                boolean multipartObject = uri.getPath().matches("/other-bucket/[.]restfs/app-legacy/[a-f0-9]{2}/[a-f0-9]{2}/[a-f0-9]{32}[.]bin");
+                boolean multipartObject = uri.getPath().matches("/other-bucket/app-legacy/[a-f0-9]{32}[.]bin");
                 calls.add(method + " " + uri + " " + (request.length() > 1024 ? "(large)" : request));
                 if (uri.getPath().equals("/test-bucket/disconnected-part") && calls.stream()
                         .filter(line -> line.startsWith("PUT /test-bucket/disconnected-part?")).count() == 1) {

@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Only trusted categories, never request parameters, credentials or exception messages. */
 public final class RequestLog {
+    Traffic.Budget budget;
     static final String ATTRIBUTE = RequestLog.class.getName();
     private static final ThreadLocal<RequestLog> CURRENT = new ThreadLocal<>();
     private static final Set<String> METHODS = Set.of("GET","HEAD","PUT","POST","DELETE","OPTIONS","PROPFIND",

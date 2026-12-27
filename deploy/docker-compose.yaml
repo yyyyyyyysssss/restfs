@@ -10,26 +10,57 @@ services:
     ports:
       - "${RESTFS_LISTEN_HOST:-127.0.0.1}:${RESTFS_PORT:-7378}:7378"
     volumes:
-      - objects:/data/objects
-      - state:/data/state
-    env_file:
-      - path: .env
-        required: false
+      - "${RESTFS_OBJECTS_VOLUME:-objects}:/data/objects"
+      - "${RESTFS_STATE_VOLUME:-state}:/data/state"
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    # 只传递部署参数。没有等号的项未设置时由应用按数据库类型等决定默认值。
     environment:
-      # 默认 SQLite（单机部署，首次启动自动建表并生成密钥）；
-      # 填写 DB_HOST 与 DB_PASSWORD 后自动切换为 MySQL（支持多节点集群，请先手动执行 deploy/sql/mysql.sql）。
-      RESTFS_DB_TYPE: ${RESTFS_DB_TYPE:-}
-      RESTFS_MASTER_KEY: ${RESTFS_MASTER_KEY:-}
-      RESTFS_ADMIN_TOKEN: ${RESTFS_ADMIN_TOKEN:-}
-      RESTFS_PUBLIC_URL: ${RESTFS_PUBLIC_URL:-http://localhost:${RESTFS_PORT:-7378}}
-      RESTFS_CONSOLE_SECURE_COOKIE: ${RESTFS_CONSOLE_SECURE_COOKIE:-false}
-      RESTFS_CORS_ENABLED: ${RESTFS_CORS_ENABLED:-false}
-      RESTFS_CORS_ORIGINS: ${RESTFS_CORS_ORIGINS:-}
-      RESTFS_STORAGE_ALLOWED_HOSTS: ${RESTFS_STORAGE_ALLOWED_HOSTS:-}
-      DB_HOST: ${DB_HOST:-}
-      DB_NAME: ${DB_NAME:-restfs}
-      DB_USERNAME: ${DB_USERNAME:-restfs}
-      DB_PASSWORD: ${DB_PASSWORD:-}
+      - RESTFS_PUBLIC_URL=${RESTFS_PUBLIC_URL:-http://localhost:${RESTFS_PORT:-7378}}
+      - RESTFS_CONSOLE_SECURE_COOKIE=${RESTFS_CONSOLE_SECURE_COOKIE:-false}
+      - SERVER_FORWARD_HEADERS_STRATEGY=${SERVER_FORWARD_HEADERS_STRATEGY:-none}
+      - RESTFS_DB_TYPE
+      - RESTFS_SQL_INIT_MODE
+      - DB_HOST
+      - DB_NAME
+      - DB_USERNAME
+      - DB_PASSWORD
+      - DB_POOL_MIN
+      - DB_POOL_MAX
+      - RESTFS_MASTER_KEY
+      - RESTFS_ADMIN_TOKEN
+      - RESTFS_STORAGE_MASTER_KEY
+      - RESTFS_STORAGE_ALLOWED_HOSTS
+      - RESTFS_BUCKET
+      - RESTFS_BUCKETS
+      - RESTFS_STAGING_DIRECTORY
+      - RESTFS_STORAGE_REFRESH_ENABLED
+      - RESTFS_STORAGE_REFRESH_INTERVAL
+      - RESTFS_APP_CACHE_TTL
+      - RESTFS_MAX_SIZE
+      - RESTFS_MAX_PART_SIZE
+      - RESTFS_SIMPLE_LIMIT
+      - RESTFS_REQUEST_LIMIT
+      - RESTFS_MERGE_WORKERS
+      - RESTFS_STREAM_TIMEOUT
+      - RESTFS_CORS_ENABLED
+      - RESTFS_CORS_ORIGINS
+      - RESTFS_ACTUATOR_EXPOSURE
+      - RESTFS_METRICS_TOKEN
+      - RESTFS_LOG_ACCESS
+      - RESTFS_LOG_QUEUE_SIZE
+      - RESTFS_LOG_SAMPLE_RATE
+      - RESTFS_LOG_DENIALS_PER_MINUTE
+      - RESTFS_LOG_SLOW_THRESHOLD
+      - RESTFS_LOG_FILE_ENABLED
+      - RESTFS_LOG_DIRECTORY=${RESTFS_LOG_DIRECTORY:-/data/state/logs}
+      - RESTFS_LOG_MAX_SIZE
+      - RESTFS_LOG_MAX_HISTORY
+      - RESTFS_LOG_TOTAL_CAP
+      - LOGGING_LEVEL_IO_RESTFS_ACCESS_DAV
 
 volumes:
   objects: {}

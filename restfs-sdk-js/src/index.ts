@@ -3,6 +3,8 @@ import { fingerprint, fullHash, sha } from './hash.js';
 import { Checkpoints } from './checkpoint.js';
 import type { Capabilities, ClientOptions, FileMetadata, Mode, Phase, Session,
   TokenRequest, UploadCheckpoint, UploadGrant, UploadOptions } from './types.js';
+import { UploadMeter, uploadPlan, transferTimeout } from './progress.js';
+export * from './progress.js';
 export * from './types.js';
 export { fullHash } from './hash.js';
 export { RestFsError } from './http.js';
@@ -84,13 +86,13 @@ export class UploadTask {
   private grant?: UploadGrant;
   private refreshing?: Promise<string>;
   private scope!: TokenRequest;
-  private bytes = new Map<number,number>();
+  private meter = new UploadMeter(0);
+  private rate = 0;
+  private parallelism = 1;
   private confirmed = 0;
-  private initial = 0;
   private completed = 0;
   private total = 1;
   private last = -Infinity;
-  private started = performance.now();
   private finished = false;
   private dispatched = false;
   get canPause() { return !this.finished && !this.dispatched && !this.abort.signal.aborted; }
@@ -155,13 +157,7 @@ export class UploadTask {
     const now = performance.now();
     if (phase === 'UPLOADING' && (this.paused || now - this.last < 100)) return;
     this.last = now;
-    const total = this.file.size;
-    const uploaded = Math.min(total, [...this.bytes.values()].reduce((a,b) => a+b,this.confirmed));
-    const speed = (uploaded-this.initial)*1000 / Math.max(1,now-this.started);
-    this.options.onProgress?.({phase, totalBytes:total, uploadedBytes:uploaded, confirmedBytes:this.confirmed,
-      totalParts:this.total, completedParts:this.completed, speed,
-      percent:phase === 'COMPLETED' ? 100 : total ? uploaded*100/total : 0,
-      remainingSeconds:speed > 0 ? (total-uploaded)/speed : undefined});
+    this.options.onProgress?.(this.meter.sample(phase,this.file.size,this.confirmed,this.completed,this.total,now));
   }
   private token: Token = async stale => {
     if (this.options.token) return this.options.token;
@@ -197,7 +193,7 @@ export class UploadTask {
       if (e instanceof RestFsError && this.uploadId && !e.uploadId)
         throw new RestFsError(e.code,e.status,this.uploadId,e.message);
       throw e;
-    } finally { this.finished = true; }
+    } finally { this.meter.stop(); this.finished = true; }
   }
   private async transfer(): Promise<FileMetadata> {
     const {file, client, options, cp} = this;
@@ -245,6 +241,13 @@ export class UploadTask {
       if (this.grant || options.mode) throw new RestFsError('UPLOAD_LIMIT');
       mode = 'MULTIPART';
     }
+    const route = scope.space ?? caps.defaultSpace;
+    const backend = caps.spaces?.find(x => x.space === route);
+    const plan = uploadPlan(backend,file.size,backend?.minPartSize,caps.maxPartSize,caps.maxParts,
+      config.partSize,config.parallelism);
+    this.rate = plan.rate;
+    this.parallelism = plan.parallelism;
+    this.meter = new UploadMeter(this.rate, options.onProgress ? () => this.emit('UPLOADING') : undefined);
     const headers: Record<string,string> = {'Idempotency-Key':options.idempotencyKey ?? key()};
     const visibility = scope.visibility ?? caps.defaultVisibility ?? 'PRIVATE';
     await this.ready();
@@ -256,18 +259,16 @@ export class UploadTask {
       if (scope.space) body.append('space',scope.space);
       if (scope.checksum) headers['X-Checksum-SHA256'] = scope.checksum;
       return client.http.request('POST','/files',this.token,{body,headers,signal,
-        progress:n => {this.bytes.set(1,n);this.emit('UPLOADING');}});
+        timeoutMs:transferTimeout(file.size,this.rate),fileBytes:file.size,
+        progress:n => {this.meter.sent(1,n,this.confirmed);this.emit('UPLOADING');}});
     }
     if (!file.size) throw new RestFsError('INVALID_SIZE');
     this.emit('UPLOADING');
     let session: Session;
     if (cp) session = await this.progress();
     else {
-      const route = scope.space ?? caps.defaultSpace;
-      const backend = caps.spaces.find(x => x.space === route);
       if (!backend) throw new RestFsError('INVALID_STORAGE');
-      const partSize = Math.max(Math.ceil(file.size/caps.maxParts),backend.minPartSize,
-        Math.min(caps.maxPartSize,config.partSize ?? 8*1024*1024));
+      const {partSize} = plan;
       if (partSize > caps.maxPartSize) throw new RestFsError('UPLOAD_LIMIT');
       const stamp = await fingerprint(file);
       await this.ready();
@@ -283,7 +284,7 @@ export class UploadTask {
     if (session.filename !== file.name || session.totalSize !== file.size) throw new RestFsError('FILE_CHANGED');
     this.total = session.totalParts;
     this.completed = session.uploadedParts.length;
-    this.confirmed = this.initial = session.uploadedBytes;
+    this.confirmed = session.uploadedBytes;
     if (['PENDING','UPLOADING'].includes(session.status)) {
       await this.parts(session);
       session = await this.progress();
@@ -329,15 +330,16 @@ export class UploadTask {
             if (--remaining === 0) this.markDispatched();
             await this.client.http.request('PUT','/uploads/'+id(session.uploadId)+'/parts/'+n,this.token,{
               headers:{'X-Part-SHA256':digest},body,signal:this.abort.signal,
+              timeoutMs:transferTimeout(blob.size,this.rate,this.parallelism),fileBytes:blob.size,
               progress:bytes => {
-                this.bytes.set(n,Math.min(blob.size,bytes));
+                this.meter.sent(n,Math.min(blob.size,bytes),this.confirmed);
                 if (bytes >= blob.size) this.last = -Infinity;
                 this.emit('UPLOADING');
               }});
             this.abort.signal.throwIfAborted();
             sent = true;
-            this.bytes.delete(n);
             this.confirmed += blob.size;
+            this.meter.acknowledge(n,this.confirmed);
             this.completed++;
             this.last = -Infinity;
             this.emit('UPLOADING');
@@ -345,7 +347,7 @@ export class UploadTask {
         }
       }
     };
-    const count = Math.min(this.total,this.client.options.parallelism ?? 4);
+    const count = Math.min(this.total,this.parallelism);
     const results = await Promise.allSettled(Array.from({length:count},() => worker().catch(e => {
       stopped = true; this.resume(); throw e;
     })));

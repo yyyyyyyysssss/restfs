@@ -261,7 +261,7 @@ public class SftpStorageProvider extends StagedStorageProvider {
     }
 
     private String path(ObjectKey key) {
-        return folder(key.bucket()) + "/" + key.managedPath();
+        return folder(key.bucket()) + "/" + managedLayout().path(key);
     }
 
     private static boolean missing(SftpException ex) {

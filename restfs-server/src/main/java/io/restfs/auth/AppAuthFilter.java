@@ -27,14 +27,17 @@ public class AppAuthFilter extends OncePerRequestFilter {
     private static final Pattern PART = Pattern.compile("uploads/[^/]+/parts/[^/]+");
     private static final Pattern SESSION = Pattern.compile("uploads/[^/]+");
     private final ConsoleSessions sessions;
+    private final org.springframework.beans.factory.ObjectProvider<io.restfs.upload.UploadService> uploads;
     private final TokenVerifier verifier;
     private final byte[] adminToken;
     @Value("${restfs.metrics-token:}")
     private String metricsToken;
 
-    AppAuthFilter(ConsoleSessions sessions, TokenVerifier verifier, @Value("${restfs.auth.admin-token:}") String token,
+    AppAuthFilter(ConsoleSessions sessions, TokenVerifier verifier,
+                  org.springframework.beans.factory.ObjectProvider<io.restfs.upload.UploadService> uploads, @Value("${restfs.auth.admin-token:}") String token,
                   @Value("${restfs.auth.master-key}") String master) {
         this.sessions = sessions;
+        this.uploads = uploads;
         this.verifier = verifier;
         if (!token.isBlank() && (!token.matches("[A-Za-z0-9_-]{43}") || token.equals(master))) {
             throw new IllegalArgumentException("Generate a separate RESTFS_ADMIN_TOKEN with --admin-token");
@@ -57,6 +60,18 @@ public class AppAuthFilter extends OncePerRequestFilter {
         try {
             var access = authorize(req);
             bind(access);
+            try {
+                io.restfs.support.Traffic.api(req, access == ADMIN || access == GUEST ? null : access.appId(), () -> {
+                    if ("PUT".equals(req.getMethod())) {
+                        String route = req.getRequestURI().substring(req.getContextPath().length() + "/api/v1/uploads/".length());
+                        return uploads.getObject().partStorage(route.substring(0, route.indexOf('/')));
+                    }
+                    return access.grantExpiry() == null ? null : access.defaultStorage(null);
+                });
+            } catch (RuntimeException ex) {
+                clear();
+                throw ex;
+            }
             if (access != ADMIN && access != GUEST) RequestLog.application(access.appId());
         } catch (org.springframework.dao.DataAccessException ex) {
             RequestLog.reason("database_unavailable");
@@ -66,6 +81,7 @@ public class AppAuthFilter extends OncePerRequestFilter {
         } catch (ApiException ex) {
             var code = ex.getCode();
             RequestLog.reason(code.name());
+            if (code == ErrorCode.RATE_LIMITED) res.setHeader("Retry-After","1");
             if (code == ErrorCode.UNAUTHENTICATED) res.setHeader("WWW-Authenticate", "Bearer");
             res.setStatus(code.status().value());
             res.setContentType("application/json");

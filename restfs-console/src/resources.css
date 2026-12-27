@@ -1,0 +1,23 @@
+.resource-entry { display: inline-flex; }
+.resource-settings { display: grid; gap: 18px; grid-template-columns: minmax(0,1fr); }
+.limit-scope, .limit-toggle { display: flex; align-items: center; gap: 9px; }
+.limit-scope svg, .limit-pair svg { color: var(--violet); flex-shrink: 0; }
+.limit-scope strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.limit-scope small { margin-left: auto; color: var(--violet); background: color-mix(in srgb,var(--violet) 9%,transparent); padding: 4px 10px; border-radius: 12px; white-space: nowrap; }
+.limit-body p, .limit-usage small { color: var(--muted); font-size: 13px; line-height: 1.7; margin: 14px 0 0; overflow-wrap: anywhere; }
+.limit-body p svg { vertical-align: -2px; }
+.limit-field { display: block; color: var(--muted); font-size: 13px; }
+.limit-field .ant-input-number { margin-top: 7px; }
+.limit-field .ant-input-number-suffix { color: var(--muted); font-size: 12px; }
+.limit-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 15px; }
+.limit-pair svg { width: 15px; height: 15px; float: left; margin: 3px 6px 0 0; }
+.limit-pair + label, .panel-group > .limit-field + label { margin-top: 16px; }
+.limit-toggle { justify-content: space-between; padding: 11px 0; }
+.limit-toggle + .limit-toggle { border-top: 1px solid var(--line); }
+.limit-usage { padding: 16px; border-radius: 13px; background: var(--bg); margin-bottom: 18px; font-variant-numeric: tabular-nums; }
+.limit-usage strong { font-size: 21px; }
+@media (prefers-reduced-motion: no-preference) {
+  .limit-body { animation: limit-in .2s ease-out; }
+  @keyframes limit-in { from { opacity: 0; transform: translateY(5px); } }
+}
+@media (max-width: 380px) { .limit-pair { grid-template-columns: minmax(0,1fr); } }

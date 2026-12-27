@@ -1321,6 +1321,15 @@ body:has(dialog.media-viewer[open]) { overflow: hidden; }
 
 .job-link { font-weight:600; text-align:left; padding:0; }
 .job-link:hover { color:var(--violet); }
+.job-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  justify-content: space-between;
+  margin-top: 5px;
+  color: var(--muted);
+}
+.job-stats strong { color: var(--violet); font-weight: 600; }
 
 .directory-space { min-height: 100%; }
 .entry-shell { break-inside: avoid; min-width: 0; }

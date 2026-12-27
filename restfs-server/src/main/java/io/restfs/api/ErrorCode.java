@@ -3,6 +3,8 @@ package io.restfs.api;
 import org.springframework.http.HttpStatus;
 
 public enum ErrorCode {
+    QUOTA_EXCEEDED(HttpStatus.INSUFFICIENT_STORAGE),
+    DISK_FULL(HttpStatus.INSUFFICIENT_STORAGE),
     RATE_LIMITED(HttpStatus.TOO_MANY_REQUESTS),
     REQUEST_TIMEOUT(HttpStatus.SERVICE_UNAVAILABLE),
     UNAUTHENTICATED(HttpStatus.UNAUTHORIZED),

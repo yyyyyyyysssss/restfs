@@ -31,7 +31,7 @@ class SpaceTests {
             assertEquals("a.txt", local.browse("photos", "", null).items().getFirst().name());
             var key = new ObjectKey("photos", "a".repeat(32));
             local.upload(key, "text/plain", () -> new ByteArrayInputStream(new byte[]{1}), 1);
-            assertTrue(Files.exists(dir.resolve("aa/aa").resolve(key.key())));
+            assertTrue(Files.exists(dir.resolve("aa").resolve(key.key())));
             assertFalse(Files.exists(base.resolve("photos")));
         }
     }

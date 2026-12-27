@@ -387,7 +387,7 @@ class AuthTests {
         String id = json.readTree(upload.getContentAsByteArray()).path("id").asString();
         String key = db.queryForObject("SELECT object_key FROM file_object WHERE file_id=?",String.class,id);
         assertTrue(key.endsWith(".mp4"));
-        String folder = key.substring(0,2) + "/" + key.substring(2,4);
+        String folder = key.substring(0,2);
         var root = java.nio.file.Path.of("target/auth-objects/restfs");
         var managed = root.resolve("app-alpha").resolve(folder).resolve(key);
         assertTrue(java.nio.file.Files.exists(managed));
@@ -528,6 +528,70 @@ class AuthTests {
             capture.stop();
         }
     }
+
+    @Test void concurrentAdmissionsShareOneQuota() throws Exception {
+        String id = "quota-race";
+        seed(db,id);
+        db.update("INSERT INTO resource_policy(scope_key,settings) VALUES (?,?)","app:" + id,"{\"quotaMiB\":1}");
+        var barrier = new java.util.concurrent.CyclicBarrier(2);
+        var auth = bearer(id);
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            java.util.concurrent.Callable<Integer> submit = () -> {
+                barrier.await(5,java.util.concurrent.TimeUnit.SECONDS);
+                return mvc.perform(post(UPLOADS).header(AUTH,auth).contentType("application/json")
+                        .content(json.writeValueAsBytes(Map.of("filename","b","totalSize",1048576,"partSize",1048576))))
+                        .andReturn().getResponse().getStatus();
+            };
+            var first = pool.submit(submit);
+            var second = pool.submit(submit);
+            assertEquals(List.of(201,507),java.util.stream.Stream.of(first.get(),second.get()).sorted().toList());
+            assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM upload_session WHERE app_id=?",Integer.class,id));
+        }
+    }
+
+    @Test void reservesQuotaUntilAbort() throws Exception {
+        String id = "quota";
+        seed(db,id);
+        String auth = bearer(id);
+        db.update("INSERT INTO resource_policy(scope_key,settings) VALUES (?,?)","app:" + id,"{\"maxFiles\":1}");
+        var task = mvc.perform(post(UPLOADS).header(AUTH,auth).contentType("application/json")
+                .content(json.writeValueAsBytes(Map.of("filename","a","totalSize",3,"partSize",3))))
+                .andExpect(status().isCreated()).andReturn();
+        String uploadId = json.readTree(task.getResponse().getContentAsByteArray()).path("uploadId").asString();
+        mvc.perform(multipart(FILES).file(data()).header(AUTH,auth))
+                .andExpect(status().is(507)).andExpect(jsonPath("$.code").value("QUOTA_EXCEEDED"));
+        mvc.perform(delete(UPLOADS + "/" + uploadId).header(AUTH,auth)).andExpect(status().is2xxSuccessful());
+        upload(auth,"after-abort","PRIVATE");
+        mvc.perform(multipart(FILES).file(data()).header(AUTH,auth)).andExpect(status().is(507));
+    }
+
+    @Test void realMultipartPacing(@org.springframework.boot.test.web.server.LocalServerPort int port) throws Exception {
+        seed(db,"paced");
+        db.update("INSERT INTO resource_policy(scope_key,settings) VALUES (?,?)","app:paced",
+                "{\"uploadKiB\":16,\"downloadKiB\":16,\"downloads\":1}");
+        policies.refresh();
+        String base = "http://localhost:" + port + FILES;
+        String body = "--part\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\n\r\n"
+                + "x".repeat(8192) + "\r\n--part--\r\n";
+        try (var http = java.net.http.HttpClient.newHttpClient()) {
+            var req = java.net.http.HttpRequest.newBuilder(java.net.URI.create(base))
+                    .header(AUTH,bearer("paced")).header("Content-Type","multipart/form-data; boundary=part")
+                    .POST(java.net.http.HttpRequest.BodyPublishers.ofString(body)).build();
+            long start = System.nanoTime();
+            var response = http.send(req,java.net.http.HttpResponse.BodyHandlers.ofString());
+            assertEquals(201,response.statusCode(),response.body());
+            assertTrue(System.nanoTime()-start >= 450_000_000L,"upload pacing");
+            var read = java.net.http.HttpRequest.newBuilder(java.net.URI.create(base + "/" +
+                    json.readTree(response.body()).path("id").asString()+"/content")).header(AUTH,bearer("paced")).build();
+            start = System.nanoTime();
+            var result = http.send(read,java.net.http.HttpResponse.BodyHandlers.ofString());
+            assertEquals(200,result.statusCode());
+            assertEquals(8192,result.body().length());
+            assertTrue(System.nanoTime()-start >= 450_000_000L,"download pacing");
+        }
+    }
+
+    @Autowired io.restfs.support.ResourcePolicies policies;
 
     private String upload(String auth, String key, String visibility) throws Exception {
         var response = mvc.perform(multipart(FILES).file(data())

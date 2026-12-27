@@ -57,6 +57,12 @@ const pending = await client.listPendingUploads();
 const stored = await client.resumeUpload(pending[0].uploadId, file);
 ```
 
+### 上传进度与限速
+
+`onProgress` 的 `uploadedBytes`、`speed` 和剩余时间用于界面估算。浏览器先报告已发送字节，SDK 在本地按空间的速率提示平滑显示，并在分片成功后校准。其他任务也会占用节点带宽，实际速度可能更低。只用 `confirmedBytes` 判断已确认的数据量，等待 `task.result` 成功后再使用文件。
+
+低速下 SDK 默认缩小分片并减少并行请求。显式配置的 `partSize`、后端最小分片和最大分片数仍然生效。恢复时保持原会话的分片大小。传输请求依据限速提示延长超时，普通 API 超时不变。合并时仍会退避查询会话状态。
+
 ## Node.js 服务端（本地签名与直传）
 
 使用 `@restfs/sdk/node` 提供的 `NodeRestFsClient`，仅在可信后端保管 `appId` 和 `appSecret`。

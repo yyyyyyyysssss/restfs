@@ -25,6 +25,9 @@ public interface StorageProvider extends AutoCloseable, StorageBrowser {
 
     StorageType type();
 
+    /** Keep this stable for the lifetime of stored objects. External paths bypass this layout. */
+    default ManagedLayout managedLayout() { return ManagedLayout.DEFAULT; }
+
     record Download(ObjectKey key, String contentType, String disposition, Instant expires) {}
 
     default Optional<URI> redirect(Download download) { return Optional.empty(); }

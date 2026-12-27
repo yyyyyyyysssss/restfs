@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useState, useRef, useLayoutEffect } from 'react'
+import { signalUpload, useNavigation } from './Motion'
 import { createRoot } from 'react-dom/client'
 import { HashRouter, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { QueryClientProvider, useQuery } from '@tanstack/react-query'
@@ -28,6 +29,7 @@ import { Applications, Sessions, Storage } from './Management'
 import { Transfers } from './Transfer'
 import { add, clearQueue, queue, restore, showQueue, type Target, type Conflict } from './queue'
 import './style.css'
+import './motion.css'
 const Overview = lazy(() => import('./Overview'))
 
 function Preferences() {
@@ -172,6 +174,25 @@ async function readDrop(entries: FileSystemEntry[]) {
   return { files, folders }
 }
 
+function UploadIndicator() {
+  const progress = queue(({jobs}) => {
+    let sent = 0, total = 0, active = false
+    for (const job of jobs) {
+      if (!['PREPARING','UPLOADING','CHECKING','MERGING','WAITING'].includes(job.phase)) continue
+      active = true
+      sent += job.progress?.uploadedBytes || 0
+      total += job.progress?.totalBytes || job.file?.size || 0
+    }
+    return active ? Math.min(100, Math.floor(100 * sent / (total || 1))) : -1
+  })
+  return <>
+    <CloudUpload size={20} />
+    {progress >= 0 && <svg className="upload-ring" viewBox="0 0 36 36" aria-hidden="true">
+      <circle cx="18" cy="18" r="16" pathLength="100" strokeDasharray={progress+' 100'}/>
+    </svg>}
+  </>
+}
+
 function Workspace() {
   const { data: apps, error } = useApi<Application[]>('apps')
   const space = useSpaces()
@@ -196,6 +217,7 @@ function Workspace() {
   }
   const [override, choose] = useState('')
   const picker = useRef<HTMLInputElement>(null)
+  const navigation = useNavigation(location.pathname, !!apps && !!config && !error && !configError)
   const open = queue(s => s.open)
   const count = queue(s => s.jobs.filter(j => !['COMPLETED','CANCELED','SKIPPED'].includes(j.phase)).length)
   const managed = ['/', '/transfers'].includes(location.pathname)
@@ -222,13 +244,16 @@ function Workspace() {
     picker.current.click()
   }
   const upload = () => pick()
-  function submit(files: File[], folders?: Map<File,string>, destination = target) {
+  function submit(files: File[], folders?: Map<File,string>, destination = target, origin?: {x:number; y:number}) {
     const target = destination
     if (!target || !config) return
     const max = target.mode === 'DIRECT' ? config.limits.maxFileSize : Math.min(current!.maxSize, config.limits.maxFileSize)
     const accepted = files.filter(f => f.size <= max)
     if (accepted.length < files.length) message.warning(tr('已跳过超出大小限制的文件','Skipped oversized files'))
-    if (accepted.length) add(accepted, target, folders)
+    if (accepted.length) {
+      add(accepted, target, folders)
+      signalUpload(origin)
+    }
   }
   useEffect(() => {
     if (!apps) return
@@ -252,13 +277,14 @@ function Workspace() {
       e.preventDefault()
       setDrag(false)
       if (!target || blocked()) return
+      const origin = {x:e.clientX, y:e.clientY}
       const entries = Array.from(e.dataTransfer.items || [], i => i.webkitGetAsEntry?.()).filter((v): v is FileSystemEntry => !!v)
       if (entries.some(entry => entry.isDirectory)) {
         void readDrop(entries).then(({files,folders}) => {
           if (!files.length) return message.info(tr('目录中没有文件','No files in folder'))
-          submit(files,folders)
+          submit(files,folders,target,origin)
         }).catch(() => message.error(tr('无法读取目录','Cannot read folder')))
-      } else submit(Array.from(e.dataTransfer.files))
+      } else submit(Array.from(e.dataTransfer.files),undefined,target,origin)
     }
     function paste(e: ClipboardEvent) {
       if (!target || blocked() || !e.clipboardData?.files.length ||
@@ -303,7 +329,7 @@ function Workspace() {
       <header>
         <div className="top">
           <Brand />
-          <nav>
+          <nav ref={navigation}>
             {nav.map(([to, title, I]) => (
               <NavLink to={to} key={to} end onClick={() => showQueue(false)}>
                 <I size={17} />
@@ -322,9 +348,9 @@ function Workspace() {
               type="text"
               aria-label="queue"
               onClick={() => showQueue(!open)}
-              icon={<CloudUpload size={20} />}
+              icon={<UploadIndicator />}
             />
-            {count > 0 && <small className="badge">{count}</small>}
+            {count > 0 && <small key={count} className="badge">{count}</small>}
             <Dropdown
               trigger={['click']}
               menu={{

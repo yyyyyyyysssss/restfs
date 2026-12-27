@@ -148,7 +148,7 @@ final class SmbStorageProvider implements StorageProvider {
 
     private String path(ObjectKey key) {
         if (key.externalPath() != null) return join(folder(key.bucket()), relative(key.externalPath()));
-        return join(folder(key.bucket()), key.managedPath().replace('/', '\\'));
+        return join(folder(key.bucket()), managedLayout().path(key).replace('/', '\\'));
     }
 
     private static String parent(String path) {

@@ -36,11 +36,20 @@ final class TransferResponse extends HttpServletResponseWrapper {
                 ctx.bytesOut += n;
             }
             @Override public void write(int b) throws IOException {
-                try { target.write(b); wrote(1); }
+                try { if (ctx.budget != null) ctx.budget.pace(1,false); target.write(b); wrote(1); }
                 catch (IOException ex) { ctx.interruption = "client_disconnect"; throw ex; }
             }
             @Override public void write(byte[] b, int start, int len) throws IOException {
-                try { target.write(b, start, len); wrote(len); }
+                try {
+                    while (len > 0) {
+                        int n = ctx.budget == null ? len : Math.min(len, ctx.budget.batch);
+                        if (ctx.budget != null) ctx.budget.pace(n,false);
+                        target.write(b,start,n);
+                        wrote(n);
+                        start += n;
+                        len -= n;
+                    }
+                }
                 catch (IOException ex) { ctx.interruption = "client_disconnect"; throw ex; }
             }
             @Override public void flush() throws IOException { target.flush(); }

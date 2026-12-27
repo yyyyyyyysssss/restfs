@@ -38,6 +38,8 @@ type Transfer = {
   headers?: Record<string,string>;
   signal?: AbortSignal;
   progress?: (bytes: number) => void;
+  timeoutMs?: number;
+  fileBytes?: number;
   raw?: boolean;
 };
 
@@ -47,7 +49,11 @@ function upload(url: string, method: string, headers: Record<string,string>, tra
     const xhr = new XMLHttpRequest();
     const abort = () => xhr.abort();
     transfer.signal?.throwIfAborted();
-    xhr.upload.onprogress = e => transfer.progress?.(e.loaded);
+    xhr.upload.onprogress = e => {
+      const size = transfer.fileBytes ?? e.loaded;
+      transfer.progress?.(e.lengthComputable && e.total > 0
+        ? Math.floor(size * (e.loaded/e.total)) : Math.min(size,e.loaded));
+    };
     xhr.open(method, url);
     xhr.timeout = timeout;
     for (const [key,value] of Object.entries(headers)) xhr.setRequestHeader(key, value);
@@ -58,9 +64,12 @@ function upload(url: string, method: string, headers: Record<string,string>, tra
     };
     xhr.onerror = xhr.ontimeout = () => reject(new RestFsError('NETWORK'));
     xhr.onabort = () => reject(new RestFsError('CANCELED'));
-    xhr.onloadend = () => transfer.signal?.removeEventListener('abort', abort);
+    xhr.onloadend = () => {
+      transfer.signal?.removeEventListener('abort', abort);
+    };
     transfer.signal?.addEventListener('abort', abort, {once:true});
-    xhr.send(transfer.body as FormData);
+    try { xhr.send(transfer.body as FormData); }
+    catch (e) { transfer.signal?.removeEventListener('abort',abort); throw e; }
   });
 }
 
@@ -101,10 +110,12 @@ export class Http {
       if (tx.body && !form) headers['Content-Type'] = 'application/json';
       try {
         let res: Response;
+        const deadline = Math.max(this.timeout,tx.timeoutMs ?? 0);
+        if (form) tx.progress?.(0);
         if (form && typeof XMLHttpRequest !== 'undefined') {
-          res = await upload(url, method, headers, tx, this.timeout);
+          res = await upload(url, method, headers, tx, deadline);
         } else {
-          const timeout = AbortSignal.timeout(this.timeout);
+          const timeout = AbortSignal.timeout(deadline);
           const signal = tx.raw ? tx.signal : tx.signal ? AbortSignal.any([tx.signal, timeout]) : timeout;
           if (tx.raw && method === 'GET') res = await download(url, headers, signal);
           else res = await fetch(url, {method, headers, signal, redirect:'error',

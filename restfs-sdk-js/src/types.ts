@@ -22,7 +22,7 @@ export interface Capabilities {
   maxParts: number;
   defaultSpace: string | null;
   defaultVisibility?: Visibility;
-  spaces: {space: string; minPartSize: number}[];
+  spaces: ({space: string; minPartSize: number} & import('./progress.js').UploadHint)[];
 }
 export interface Session {
   space: string | null;

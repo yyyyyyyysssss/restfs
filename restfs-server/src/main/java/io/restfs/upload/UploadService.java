@@ -60,15 +60,19 @@ public class UploadService {
     private final FileService files;
     private final TransactionTemplate tx;
     private final UploadGrantMapper grants;
+    private final io.restfs.support.ResourcePolicies policies;
 
     // Only delegated creation consumes a grant. Never touch this table on a part request.
     private <T> T create(String hash, java.util.function.Supplier<T> insert) {
         var expiry = Access.current().grantExpiry();
-        if (expiry == null) return insert.get();
+        var id = Access.current().appId();
         return tx.execute(status -> {
-            if (!expiry.isAfter(java.time.Instant.now())) throw new ApiException(ErrorCode.UNAUTHENTICATED, "Expired grant");
-            grants.insert(new UploadGrant(hash, LocalDateTime.ofInstant(expiry, ZoneOffset.UTC)));
-            return insert.get();
+            policies.lockApp(id);
+            if (expiry != null && !expiry.isAfter(java.time.Instant.now())) throw new ApiException(ErrorCode.UNAUTHENTICATED, "Expired grant");
+            if (expiry != null) grants.insert(new UploadGrant(hash, LocalDateTime.ofInstant(expiry, ZoneOffset.UTC)));
+            T result = insert.get();
+            policies.checkQuota(id);
+            return result;
         });
     }
     private final MultipartProperties multipart;
@@ -76,7 +80,7 @@ public class UploadService {
     private static final int MAX_PARTS = 10_000;
     private static final Pattern SHA256 = Pattern.compile("[a-f0-9]{64}");
 
-    public record Backend(String space, int minPartSize) {}
+    public record Backend(String space, int minPartSize, long uploadRateLimit, int maxParallelUploads) {}
     public record Capabilities(String defaultSpace, FileVisibility defaultVisibility, long maxFileSize, long maxSimpleUploadSize, long maxPartSize, int maxParts,
                                List<String> checksumAlgorithms, List<Backend> spaces) {}
 
@@ -90,7 +94,12 @@ public class UploadService {
         var routes = access.spaces(registry.ids());
         return new Capabilities(routes.defaultSpace(), Access.current().defaultVisibility(), maxSize, Math.min(maxSize, partLimit()), partLimit(), MAX_PARTS,
                 List.of(ChecksumAlgorithm.SHA256.algorithm()), routes.spaces().stream()
-                .map(t -> new Backend(t, registry.require(access.storageFor(t)).minimumPartSize())).toList());
+                .map(t -> {
+                    var storage = access.storageFor(t);
+                    var hint = policies.uploadHint(access.appId(), storage);
+                    return new Backend(t, registry.require(storage).minimumPartSize(),
+                            hint.uploadRateLimit(), hint.maxParallelUploads());
+                }).toList());
     }
 
     private static String keyHash(String key) {
@@ -193,6 +202,7 @@ public class UploadService {
         task.setSubject(access.subject());
         task.setVisibility(request.visibility() == null ? Access.current().defaultVisibility() : request.visibility());
         access.upload(Access.Mode.MULTIPART, storageId, task.getBucketName(), size, type, task.getVisibility());
+        io.restfs.support.Traffic.initiate(storageId);
         task.setRequestKey(keyHash(requestKey));
         if (task.getRequestKey() != null) {
             var saved = previous(task);
@@ -288,6 +298,7 @@ public class UploadService {
         storageId = registry.resolve(storageId);
         var storage = registry.require(storageId);
         final String destination = storageId;
+        io.restfs.support.Traffic.destination(storageId, size);
         var key = new ObjectKey(registry.bucket(storageId, bucket), ObjectKey.generate(name, type), null, Access.current().appId());
         var access = Access.current();
         access.upload(Access.Mode.SIMPLE, storageId, key.bucket(), size, type, visibility);
@@ -490,16 +501,26 @@ public class UploadService {
         return write(id, number, data, expected, true);
     }
 
+    private Plan authorizedPlan(String id) {
+        var plan = plans.get(id);
+        if (plan == null) return remember(lookup(id, false));
+        Access.current().session(id, plan.appId(), plan.subject(), plan.requestKey(), plan.spaceCode(),
+                plan.size(), plan.contentType(), plan.visibility());
+        return plan;
+    }
+
+    public String partStorage(String id) {
+        return authorizedPlan(id).storage();
+    }
+
     private Receipt write(String id, int number, MultipartFile data, String expected, boolean background) {
         if (id.length() != 22) throw ApiException.missing("Upload");
         if (number < 1 || number > MAX_PARTS || data.getSize() > partLimit()) {
             throw ApiException.invalid("Invalid part number or length");
         }
-        var cached = plans.get(id);
-        var plan = cached != null ? cached : remember(lookup(id, false));
-        if (cached != null) Access.current().session(id, plan.appId(), plan.subject(), plan.requestKey(), plan.spaceCode(),
-                plan.size(), plan.contentType(), plan.visibility());
+        var plan = authorizedPlan(id);
         plan.checkSize(number, data.getSize());
+        io.restfs.support.Traffic.destination(plan.storage(), data.getSize());
         if (expected != null && !SHA256.matcher(expected).matches()) throw ApiException.invalid("Invalid part SHA-256");
         String checksum = expected == null ? digest(data) : expected;
         var part = reserve(id, plan, number, data.getSize(), checksum);

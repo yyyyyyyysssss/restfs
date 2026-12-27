@@ -103,7 +103,7 @@ public class LocalStorageProvider implements StorageProvider {
             if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) throw new StorageException("File unavailable");
             return file;
         }
-        return external(object.bucket(), object.localPath());
+        return external(object.bucket(), managedLayout().path(object));
     }
 
     private Path staging(ObjectKey key) {

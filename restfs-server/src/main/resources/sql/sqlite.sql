@@ -33,6 +33,11 @@ CREATE TABLE IF NOT EXISTS app_space (
 );
 CREATE INDEX IF NOT EXISTS idx_app_space_instance ON app_space (storage_id);
 
+CREATE TABLE IF NOT EXISTS resource_policy (
+    scope_key VARCHAR(100) PRIMARY KEY NOT NULL,
+    settings TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS app_webdav_password (
     app_id TEXT PRIMARY KEY NOT NULL,
     password_hash TEXT NULL,

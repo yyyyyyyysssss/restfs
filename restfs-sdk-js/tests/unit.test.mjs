@@ -1,11 +1,55 @@
 import test from 'node:test';
 import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
-import { RestFsClient } from '../dist/index.js';
+import { RestFsClient, UploadMeter, uploadPlan, transferTimeout } from '../dist/index.js';
 import { NodeRestFsClient } from '../dist/node.js';
 import { Http } from '../dist/http.js';
 
 const endpoint = 'https://example.invalid';
+
+test('slow upload planning respects backend, explicit size, count and concurrency', () => {
+  const MiB = 1024*1024;
+  const hint = {uploadRateLimit:100*1024};
+  assert.deepEqual(uploadPlan(hint,16*MiB), {rate:102400,partSize:512*1024,parallelism:1});
+  assert.equal(uploadPlan(hint,16*MiB,5*MiB).partSize,5*MiB);
+  assert.equal(uploadPlan(hint,16*MiB,1,8*MiB,4).partSize,4*MiB);
+  assert.equal(uploadPlan(hint,16*MiB,1,8*MiB,1000,MiB).partSize,MiB);
+  assert.equal(uploadPlan({maxParallelUploads:2},16*MiB).parallelism,2);
+  assert.equal(uploadPlan({},16*MiB).partSize,8*MiB);
+  assert.ok(transferTimeout(8*MiB,hint.uploadRateLimit) > 82000);
+  assert.equal(transferTimeout(MiB,0),0);
+});
+
+test('browser buffering never multiplies one upload budget or confirms a part', () => {
+  const meter = new UploadMeter(102400);
+  meter.sent(1,0,0,0);
+  meter.sent(1,524288,0,5);
+  meter.sent(2,524288,0,6);
+  const p = meter.sample('UPLOADING',1048576,0,0,2,1000);
+  assert.equal(p.uploadedBytes,102400);
+  assert.equal(p.confirmedBytes,0);
+  assert.equal(p.speed,102400);
+  meter.acknowledge(1,524288,6000);
+  const next = meter.sample('UPLOADING',1048576,524288,1,2,6000);
+  assert.equal(next.uploadedBytes,614400);
+  assert.equal(next.confirmedBytes,524288);
+  assert.equal(meter.sample('UPLOADING',1048576,524288,1,2,13000).percent,99);
+  meter.acknowledge(2,1048576,14000);
+  assert.equal(meter.sample('COMPLETED',1048576,1048576,2,2,14000).percent,100);
+});
+
+test('resume and retry use confirmed offsets, calibrate against slow acknowledgements', () => {
+  const meter = new UploadMeter(100);
+  meter.sent(2,200,200,0);
+  meter.acknowledge(2,400,4000);
+  meter.sent(3,200,400,5000);
+  assert.equal(meter.sample('UPLOADING',600,400,2,3,6000).uploadedBytes,450);
+  meter.sent(3,0,400,6500);
+  meter.sent(3,10,400,6600);
+  assert.equal(meter.sample('UPLOADING',600,400,2,3,7500).uploadedBytes,410);
+  meter.stop();
+  assert.equal(meter.sample('FAILED',600,400,2,3,9000).uploadedBytes,400);
+});
 
 test('only downloads follow redirects and a different origin never receives the app token', async t => {
   async function listen(handler) {

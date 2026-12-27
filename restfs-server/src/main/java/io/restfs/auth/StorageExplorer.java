@@ -168,6 +168,7 @@ class StorageExplorer {
         registry.bucket(id, bucket);
         var dest = new StorageBrowser.Destination(bucket, path, name, parents, replace);
         long size = request.getContentLengthLong();
+        io.restfs.support.Traffic.direct(id,size);
         if (size < 0) throw ApiException.invalid("Content-Length required");
         long length = total == null ? size : total;
         if ((offset == null) != (total == null)) throw ApiException.invalid("Missing part parameters");

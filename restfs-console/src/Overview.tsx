@@ -1,3 +1,4 @@
+import { reduced } from './Motion'
 import { useEffect, useRef, useState } from 'react'
 import { Alert, Segmented, Spin } from 'antd'
 import { init, use } from 'echarts/core'
@@ -18,6 +19,7 @@ import {
   type Page,
   type Group,
 } from './api'
+import { ResourceButton } from './Resources'
 import { PageHead } from './Management'
 
 use([LineChart, GridComponent, TooltipComponent, CanvasRenderer])
@@ -27,6 +29,25 @@ type Metrics = {
   uptime: number
   timers: Record<string, { count: number; meanMs: number }>
 }
+function Stat({value, storage}: {value:number; storage:boolean}) {
+  const output = useRef<HTMLElement>(null)
+  const last = useRef(0)
+  useEffect(() => {
+    const from = last.current
+    const start = performance.now()
+    let frame = 0
+    function tick(now: number) {
+      const t = reduced() || from === value ? 1 : Math.min(1, Math.max(0, (now-start)/550))
+      last.current = Math.round(value + (from-value) * (1-t)**3)
+      output.current!.textContent = storage ? bytes(last.current) : String(last.current)
+      if (t < 1) frame = requestAnimationFrame(tick)
+    }
+    tick(start)
+    return () => cancelAnimationFrame(frame)
+  }, [value,storage])
+  return <strong ref={output} aria-label={storage ? bytes(value) : String(value)}/>
+}
+
 function Trend({ data }: { data: Data }) {
   const el = useRef<HTMLDivElement>(null)
   const [days, setDays] = useState(7)
@@ -41,7 +62,8 @@ function Trend({ data }: { data: Data }) {
     chart.setOption({
       grid: { top: 20, bottom: 25, right: 20, left: 38 },
       tooltip: { trigger: 'axis' },
-      animationDuration: 850,
+      animation: !reduced(),
+      animationDuration: 600,
       xAxis: {
         type: 'category',
         data: dates.map((s) => s.slice(5)),
@@ -138,7 +160,7 @@ export default function Overview({ apps }: { apps: Application[] }) {
             </div>
           </div>
         ))}
-      {!Object.keys(entries).length && <small>—</small>}
+      {!Object.keys(entries).length && <small>{tr('上传文件后将在这里显示容量分布','Upload files to see storage usage')}</small>}
     </div>
   )
   return (
@@ -148,9 +170,10 @@ export default function Overview({ apps }: { apps: Application[] }) {
           {tr('更新于 ', 'Updated ')}
           {dayjs(data.refreshed).format('HH:mm:ss')}
         </small>
+        <ResourceButton kind="node" />
       </PageHead>
       <div className="summary">
-        {[sum('files'), bytes(sum('bytes')), sum('today'), apps.length].map((v, i) => (
+        {[sum('files'), sum('bytes'), sum('today'), apps.length].map((v, i) => (
           <div key={i}>
             <small>
               {
@@ -162,7 +185,7 @@ export default function Overview({ apps }: { apps: Application[] }) {
                 ][i]
               }
             </small>
-            <strong>{v}</strong>
+            <Stat value={v} storage={i === 1}/>
           </div>
         ))}
       </div>

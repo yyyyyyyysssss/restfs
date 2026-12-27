@@ -11,19 +11,8 @@ public record ObjectKey(String bucket, String key, String externalPath, String a
 
     public ObjectKey sibling(String name) { return new ObjectKey(bucket, name, null, appId); }
 
-    String localPath() {
-        String name = safeFilename();
-        String prefix = appId == null ? "" : "app-" + appId + "/";
-        return prefix + name.substring(0, 2) + "/" + name.substring(2, 4) + "/" + name;
-    }
-
-    String managedPath() {
-        return appId == null ? localPath() : ".restfs/" + localPath();
-    }
-
     public ObjectKey(String bucket, String key) { this(bucket, key, null); }
 
-    String readKey() { return externalPath != null ? externalPath : appId == null ? key : managedPath(); }
     private static final Pattern BUCKET = Pattern.compile("[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]");
 
     public ObjectKey {

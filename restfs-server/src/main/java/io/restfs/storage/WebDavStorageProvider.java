@@ -60,7 +60,7 @@ final class WebDavStorageProvider extends StagedStorageProvider {
         return name.isEmpty() ? "" : encode(name) + "/";
     }
 
-    private String path(ObjectKey key) { return folder(key.bucket()) + key.managedPath(); }
+    private String path(ObjectKey key) { return folder(key.bucket()) + managedLayout().path(key); }
 
     private HttpUriRequestBase request(String method, String relative) {
         var request = new HttpUriRequestBase(method, URI.create(endpoint + relative));

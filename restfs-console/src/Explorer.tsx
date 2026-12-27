@@ -5,6 +5,7 @@ import { ArrowUp, AudioLines, ChevronRight, Download, FileText, Folder, HardDriv
 import { useQuery } from '@tanstack/react-query'
 import { api, errorDetail, appLabel, bytes, cache, invalidate, tr, useApi, useDeletion, spaceName, type Instance, type Application, type Config } from './api'
 import { SidePanel, Group, FileSummary, Properties } from './SidePanel'
+import { MotionWall } from './Motion'
 import { DetailButton, isMedia, MediaViewer } from './MediaViewer'
 
 type Entry = { name: string; filename: string; directory: boolean; size: number; contentType: string; modifiedAt?: number }
@@ -52,8 +53,12 @@ export function Explorer({ config, apps, upload }: Props) {
   const { id, buckets, bucket, path, active } = directory(config, query)
   const instance = instances?.find(row => row.storageId === id)
   const space = spaceName(instance, bucket)
+  const offsets = useRef(new Map<string,number>()).current
+  const lastPath = useRef(path)
+  const returning = lastPath.current.startsWith(path ? path + '/' : '') && lastPath.current !== path
   const trail = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
+    lastPath.current = path
     if (trail.current) trail.current.scrollLeft = trail.current.scrollWidth
   }, [id, bucket, path])
   const segments = path ? path.split('/') : []
@@ -84,13 +89,14 @@ export function Explorer({ config, apps, upload }: Props) {
           </span>)}
         </div>
       </div>
-      <Directory key={JSON.stringify([id,bucket,path])} {...{id,bucket,space,path,apps,upload}}
+      <Directory key={JSON.stringify([id,bucket,path])} {...{id,bucket,space,path,apps,upload,offsets,returning}}
         enter={folder => go(id,bucket,folder)} />
     </>}
   </>
 }
 
-function Directory({ id, bucket, space, path, apps, enter, upload }: {
+function Directory({ id, bucket, space, path, apps, enter, upload, offsets, returning }: {
+  offsets: Map<string,number>; returning: boolean
   upload: (folder?: string, directory?: boolean) => void
   id: string; bucket: string; space: string; path: string; apps: Application[]; enter: (folder: string) => void
 }) {
@@ -114,6 +120,15 @@ function Directory({ id, bucket, space, path, apps, enter, upload }: {
       return api<{ items: Entry[]; next?: string; actions:string[] }>(listing + (refresh ? '&refresh=true' : ''))
     },
   })
+  const scroll = useRef<HTMLDivElement>(null)
+  const [back] = useState(returning)
+  const loaded = !!data
+  useLayoutEffect(() => {
+    const node = scroll.current
+    if (!node || !loaded) return
+    node.scrollTop = offsets.get(listing) || 0
+    return () => { offsets.set(listing,node.scrollTop) }
+  }, [listing,loaded,offsets])
   function refreshDirectory() {
     if (isFetching) return
     void cache.invalidateQueries({ queryKey: [base], refetchType: 'none' })
@@ -345,14 +360,14 @@ function Directory({ id, bucket, space, path, apps, enter, upload }: {
       <Button type="primary" icon={<Upload size={16}/>} onClick={()=>upload()}>{tr('上传到此处','Upload here')}</Button>
       <Button type="text" aria-label={tr('刷新','Refresh')} loading={isFetching} icon={<RefreshCw size={16}/>} onClick={refreshDirectory}/>
     </div>
-    <div className="directory-scroll" key={listing} role="region" aria-label={tr('目录内容','Directory contents')} tabIndex={0}>
+    <div ref={scroll} className={back ? 'directory-scroll returning' : 'directory-scroll'} key={listing} role="region" aria-label={tr('目录内容','Directory contents')} tabIndex={0}>
       <Dropdown trigger={['contextMenu']} menu={{items:blank}}>
         <div className="directory-space">
           {error ? <Alert type="error" message={errorDetail(error)}/> : !data ? <Spin/> : <>
-            <div className={'object-wall view-'+prefs.view}>
+            <MotionWall group={listing} order={JSON.stringify(items.map(item=>item.name))} className={'object-wall view-'+prefs.view}>
               {editor && !editor.item && <div className="object-card edit-row"><Folder fill="currentColor"/>{field}</div>}
               {items.map(card)}
-            </div>
+            </MotionWall>
             {!items.length && !editor && <Empty description={tr('此目录没有可显示的内容','No items to display')} />}
           </>}
         </div>

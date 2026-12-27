@@ -48,6 +48,43 @@ class WebDavServerTests {
         return response;
     }
 
+    @Autowired io.restfs.support.ResourcePolicies policies;
+
+    private void policy(String key, String settings) {
+        db.update("DELETE FROM resource_policy WHERE scope_key=?",key);
+        db.update("INSERT INTO resource_policy(scope_key,settings) VALUES (?,?)",key,settings);
+        // Reload through the same snapshot path used by the scheduler.
+        policies.refresh();
+    }
+
+    @Test void isolatedDavPermissionsAndDiskGuard() throws Exception {
+        mode("READ_WRITE");
+        String key = "app:" + id;
+        policy(key, """
+            {"davScope":"APP","denyDelete":true,"denyMove":true,"denyOverwrite":true,"denyCopy":true}
+            """);
+        String path = "default/report.txt";
+        call(201,"PUT",path,"hello");
+        call(403,"PUT",path,"other");
+        call(403,"DELETE",path,null);
+        call(403,"MOVE",path,null,"Destination",url("default/other"));
+        call(403,"COPY",path,null,"Destination",url("default/other"));
+        assertEquals("hello",call(200,"GET",path,null).body());
+        assertFalse(call(207,"PROPFIND","default/",null,"Depth","1").body().contains("dav-" + id));
+        policy(key,"{}");
+        String real = "default/dav-" + id + "/report.txt";
+        assertEquals("hello",call(200,"GET",real,null).body());
+        try {
+            policy("node","{\"freeMiB\":8796093022207}");
+            call(507,"PUT",real,"other");
+            assertEquals("hello",call(200,"GET",real,null).body());
+            call(204,"DELETE",real,null);
+        } finally { policy("node","{}"); }
+        policy(key,"{\"rps\":1}");
+        call(200,"OPTIONS","",null);
+        assertEquals("1",call(429,"OPTIONS","",null).headers().firstValue("Retry-After").orElseThrow());
+    }
+
     @Test void authenticationLogDistinguishesChallengeFromRejectedCredentials() throws Exception {
         var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger("io.restfs.access.dav");
         var old = logger.getLevel();

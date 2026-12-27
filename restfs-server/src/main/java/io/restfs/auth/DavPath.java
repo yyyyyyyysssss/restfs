@@ -11,7 +11,13 @@ import java.util.*;
 
 import static io.restfs.auth.WebDavServlet.*;
 
-record DavPath(String base, AppRegistry.Location location, String path) {
+record DavPath(String base, AppRegistry.Location location, String path, String prefix) {
+    DavPath(String base, AppRegistry.Location location, String path) { this(base,location,path,""); }
+    String physical() { return physical(path); }
+    String physicalParent() { return physical(parent()); }
+    private String physical(String value) {
+        return prefix.isEmpty() ? value : value.isEmpty() ? prefix : prefix + "/" + value;
+    }
     static DavPath parse(String context, String raw, User user) {
         String base = context + "/dav/";
         if (raw.equals(context + "/dav") || raw.equals(base)) return new DavPath(base, null, "");
@@ -27,7 +33,9 @@ record DavPath(String base, AppRegistry.Location location, String path) {
                 .orElseThrow(() -> new Failure(404));
         String path = String.join("/", Arrays.copyOfRange(parts, 1, parts.length));
         if (!path.isEmpty()) StorageBrowser.validate(path);
-        return new DavPath(base, loc, path);
+        var result = new DavPath(base, loc, path, user.policy().prefix(user.id()));
+        if (!result.physical().isEmpty()) StorageBrowser.validate(result.physical());
+        return result;
     }
 
     static DavPath destination(HttpServletRequest req, User user, DavPath from) {
@@ -58,7 +66,7 @@ record DavPath(String base, AppRegistry.Location location, String path) {
     DavPath child(String name) {
         String next = root() ? name : path + "/" + name;
         StorageBrowser.validate(next);
-        return new DavPath(base, location, next);
+        return new DavPath(base, location, next, prefix);
     }
     String href(boolean directory) {
         if (location == null) return base;
@@ -66,9 +74,9 @@ record DavPath(String base, AppRegistry.Location location, String path) {
         return root() ? prefix : prefix + UriUtils.encodePath(path, StandardCharsets.UTF_8).replace(";", "%3B")
                 + (directory ? "/" : "");
     }
-    ObjectKey key() { return new ObjectKey(bucket(), DigestUtils.sha256Hex(path), path); }
+    ObjectKey key() { return new ObjectKey(bucket(), DigestUtils.sha256Hex(physical()), physical()); }
     StorageBrowser.Destination destination(boolean replace) {
-        return new StorageBrowser.Destination(bucket(), parent(), name(), false, replace);
+        return new StorageBrowser.Destination(bucket(), physicalParent(), name(), false, replace);
     }
-    PhysicalFiles.Target target() { return new PhysicalFiles.Target(location.storageId(), bucket(), path); }
+    PhysicalFiles.Target target() { return new PhysicalFiles.Target(location.storageId(), bucket(), physical()); }
 }

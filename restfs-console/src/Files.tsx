@@ -1,4 +1,5 @@
 import { useLocation, useNavigate } from 'react-router-dom'
+import { MotionWall } from './Motion'
 import { useState, useEffect, useRef, type CSSProperties } from 'react'
 import {
   App,
@@ -209,6 +210,14 @@ export function Files({ apps, config, upload }: { apps: Application[]; config: C
   })
   const { data, isFetching, error, refetch } = useApi<Page>('files?' + query)
   const rows = data?.items || []
+  const hero = useRef<HTMLElement>(null)
+  const [compact, setCompact] = useState(false)
+  useEffect(() => {
+    const observer = new IntersectionObserver(([entry]) => setCompact(entry.boundingClientRect.bottom <= 76),
+      {rootMargin:'-76px 0px 0px'})
+    observer.observe(hero.current!)
+    return () => observer.disconnect()
+  }, [])
   useEffect(() => {
     select([])
   }, [query.toString()])
@@ -317,6 +326,7 @@ export function Files({ apps, config, upload }: { apps: Application[]; config: C
   return (
     <>
       <section
+        ref={hero}
         className="hero"
         onClick={(e) => {
           if (e.target === e.currentTarget) upload?.()
@@ -336,7 +346,7 @@ export function Files({ apps, config, upload }: { apps: Application[]; config: C
           </Button>
         </div>
       </section>
-      <div className="toolbar">
+      <div className={compact ? 'toolbar compact' : 'toolbar'}>
         <div className="tabs">
           {Object.entries({ '': tr('全部文件', 'All files'), ...kindNames() }).map(([v, k]) => (
             <button
@@ -352,6 +362,8 @@ export function Files({ apps, config, upload }: { apps: Application[]; config: C
           ))}
         </div>
         <div className="line tools">
+          {upload && <Button className="quick-upload" type="primary" icon={<UploadCloud size={17}/>}
+            title={tr('上传文件','Upload files')} onClick={upload}/>}
           <Input
             ref={input}
             value={q}
@@ -460,13 +472,13 @@ export function Files({ apps, config, upload }: { apps: Application[]; config: C
             </Button>
           </div>
         ))}
-      <div key={view + query.toString()} className={list ? 'file-list' : 'file-grid'}>
+      <MotionWall group={query.toString()} order={JSON.stringify(rows.map(f => f.id))} className={list ? 'file-list' : 'file-grid'}>
         {rows.map((f, i) => {
           const chosen = selected.some((x) => x.id === f.id)
           return (
             <article
               key={f.id}
-              style={{ animationDelay: Math.min(i, 10) * 32 + 'ms' }}
+              style={{ animationDelay: Math.min(i, 6) * 22 + 'ms' }}
               className={'file ' + (chosen ? 'picked-file' : '')}
               onClick={() => openFile(f)}
               tabIndex={0}
@@ -506,7 +518,7 @@ export function Files({ apps, config, upload }: { apps: Application[]; config: C
             </article>
           )
         })}
-      </div>
+      </MotionWall>
       {(pages.length > 0 || data?.next) && (
         <div className="pager line">
           <Button
