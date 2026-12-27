@@ -48,11 +48,84 @@ import static org.junit.jupiter.api.Assertions.*;
         "restfs.storage.allowed-hosts=127.0.0.1"
 })
 class S3ConfigurationTests {
+    private static String managed(String name) {
+        return ".restfs/app-legacy/" + name.substring(0, 2) + "/" + name.substring(2, 4) + "/" + name;
+    }
+    private static final String PARTIAL = "a".repeat(32) + ".jpg";
+    private static volatile byte[] davObject;
+
+    @Test
+    void davRangedUploadToS3AndOpen(@Autowired JdbcTemplate db,
+            @org.springframework.boot.test.web.server.LocalServerPort int port) throws Exception {
+        TestApps.seed(db,"dav-ranged",true);
+        db.update("UPDATE app SET webdav_mode='READ_WRITE' WHERE app_id='dav-ranged'");
+        String auth = "Basic " + java.util.Base64.getEncoder().encodeToString(
+                ("dav-ranged:" + TestApps.SECRET).getBytes(StandardCharsets.UTF_8));
+        var url = URI.create("http://127.0.0.1:" + port + "/dav/s3-test-bucket/raidrive.png");
+        byte[] image = new byte[2314558];
+        new java.util.Random(42).nextBytes(image);
+        var request = HttpRequest.newBuilder(url).timeout(java.time.Duration.ofSeconds(10))
+                .header("Authorization",auth).header("User-Agent","RaiDrive");
+        try (var http = HttpClient.newHttpClient()) {
+            var discard = HttpResponse.BodyHandlers.discarding();
+            var empty = request.copy().PUT(HttpRequest.BodyPublishers.noBody()).build();
+            assertEquals(201,http.send(empty,discard).statusCode());
+            assertEquals(0,davObject.length);
+            for (int chunk : new int[]{image.length, 1048576}) {
+                if (chunk != image.length) assertEquals(204,http.send(empty,discard).statusCode());
+                for (int offset = 0; offset < image.length; offset += chunk) {
+                    int count = Math.min(chunk, image.length - offset);
+                    var put = request.copy().header("Content-Range",
+                            "bytes " + offset + "-" + (offset + count - 1) + "/" + image.length)
+                            .PUT(HttpRequest.BodyPublishers.ofByteArray(image,offset,count)).build();
+                    assertEquals(204,http.send(put,discard).statusCode());
+                }
+                assertArrayEquals(image,davObject);
+                var head = http.send(request.copy().method("HEAD",HttpRequest.BodyPublishers.noBody()).build(),discard);
+                assertEquals(image.length,head.headers().firstValueAsLong("Content-Length").orElseThrow());
+                var full = http.send(request.copy().GET().build(),HttpResponse.BodyHandlers.ofByteArray());
+                assertEquals(200,full.statusCode());
+                assertArrayEquals(image,full.body());
+                var preview = http.send(request.copy().header("Range","bytes=0-65535").GET().build(),
+                        HttpResponse.BodyHandlers.ofByteArray());
+                assertEquals(206,preview.statusCode());
+                assertArrayEquals(java.util.Arrays.copyOf(image,65536),preview.body());
+            }
+        } finally { davObject = null; }
+    }
+
     @org.junit.jupiter.api.BeforeAll
     static void instances(@Autowired io.restfs.storage.StorageRegistry registry,
                           @Autowired tools.jackson.databind.ObjectMapper mapper,
                           @Autowired org.springframework.core.env.Environment env) {
         io.restfs.storage.TestStorage.install(registry, mapper, env);
+    }
+
+    @Test
+    void davProxyAndRemoteWrites(@Autowired JdbcTemplate db,
+            @org.springframework.beans.factory.annotation.Value("${local.server.port}") int port) throws Exception {
+        TestApps.seed(db,"dav-remote",true);
+        db.update("UPDATE app SET webdav_mode='READ_WRITE' WHERE app_id='dav-remote'");
+        String auth = "Basic " + java.util.Base64.getEncoder().encodeToString(
+                ("dav-remote:" + TestApps.SECRET).getBytes(StandardCharsets.UTF_8));
+        try (var http = HttpClient.newHttpClient()) {
+            var base = "http://127.0.0.1:" + port + "/dav/";
+            var s3 = HttpRequest.newBuilder(URI.create(base + "s3-test-bucket/dav-proxy?redirect=manual"))
+                    .header("Authorization",auth);
+            var full = http.send(s3.GET().build(),HttpResponse.BodyHandlers.ofString());
+            assertEquals(200,full.statusCode());
+            assertTrue(full.headers().firstValue("Location").isEmpty());
+            assertEquals("abc",full.body());
+            var range = http.send(s3.header("Range","bytes=1-2").build(),HttpResponse.BodyHandlers.ofString());
+            assertEquals(206,range.statusCode());
+            assertEquals("bc",range.body());
+            var remote = HttpRequest.newBuilder(URI.create(base + "sftp-test-bucket/dav-" + java.util.UUID.randomUUID()))
+                    .header("Authorization",auth);
+            assertEquals(201,http.send(remote.PUT(HttpRequest.BodyPublishers.ofString("remote")).build(),
+                    HttpResponse.BodyHandlers.discarding()).statusCode());
+            assertEquals("remote",http.send(remote.GET().build(),HttpResponse.BodyHandlers.ofString()).body());
+            assertEquals(204,http.send(remote.DELETE().build(),HttpResponse.BodyHandlers.discarding()).statusCode());
+        }
     }
 
     @Test
@@ -68,7 +141,7 @@ class S3ConfigurationTests {
                 assertTrue(meters.get("restfs.storage.upload").tags("storage", backend, "error", "none")
                         .timer().count() > 0);
             }
-            assertEquals(400, sendUpload(client, port, "invalid"));
+            assertEquals(403, sendUpload(client, port, "invalid"));
             var uri = URI.create("http://127.0.0.1:" + port + "/actuator/metrics/restfs.storage.upload");
             var response = client.send(HttpRequest.newBuilder(uri).header("Authorization", TestApps.bearer("legacy")).GET().build(), HttpResponse.BodyHandlers.ofString());
             assertEquals(200, response.statusCode(), response.body());
@@ -79,11 +152,36 @@ class S3ConfigurationTests {
         }
     }
 
+    @Test
+    void fixedDefaultAndOmittedSpaceIgnoreDisplayOrder(@Autowired JdbcTemplate db,
+            @org.springframework.beans.factory.annotation.Value("${local.server.port}") int port) throws Exception {
+        TestApps.seed(db, "s3-route", true);
+        db.update("DELETE FROM app_space WHERE app_id='s3-route'");
+        db.update("""
+                INSERT INTO app_space (app_id,storage_id,bucket_name,space_code)
+                VALUES ('s3-route','S3','test-bucket','media'),
+                       ('s3-route','LOCAL','restfs','disk'),
+                       ('s3-route','S3','other-bucket','default')
+                """);
+        try (var client = HttpClient.newHttpClient()) {
+            for (String query : List.of("", "?space=default"))
+                assertEquals(201, sendUpload(client, port, "s3-route", query));
+        }
+        assertEquals(2, db.queryForObject("""
+                SELECT count(*) FROM file_object WHERE app_id='s3-route' AND storage_id='S3'
+                AND bucket_name='other-bucket' AND status='READY'
+                """, Integer.class));
+    }
+
     private int sendUpload(HttpClient client, int port, String backend) throws Exception {
+        return sendUpload(client, port, "legacy", backend.equals("LOCAL") ? "" : "?space=" + backend.toLowerCase() + "-test-bucket");
+    }
+
+    private int sendUpload(HttpClient client, int port, String appId, String query) throws Exception {
         String body = "--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"private-name\"\r\n"
                 + "Content-Type: application/octet-stream\r\n\r\nabc\r\n--test--\r\n";
         var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
-                        + "/api/v1/files?storageId=" + backend)).header("Authorization", TestApps.bearer("legacy"))
+                        + "/api/v1/files" + query)).header("Authorization", TestApps.bearer(appId))
                 .header("Content-Type", "multipart/form-data; boundary=test")
                 .POST(HttpRequest.BodyPublishers.ofString(body)).build();
         return client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
@@ -107,7 +205,7 @@ class S3ConfigurationTests {
         assertEquals("S3", cloud.getStorageId());
         var direct = calls.stream().filter(line -> line.contains(cloud.getObjectKey())).toList();
         assertEquals(1, direct.size());
-        assertTrue(direct.getFirst().startsWith("PUT /test-bucket/" + cloud.getObjectKey()));
+        assertTrue(direct.getFirst().startsWith("PUT /test-bucket/" + managed(cloud.getObjectKey())));
         for (var file : List.of(local, remote, cloud)) {
             var stored = files.find(local.getChecksum(), 3, null, file.getStorageId()).orElseThrow();
             assertEquals(file.getFileId(), stored.getFileId());
@@ -117,7 +215,7 @@ class S3ConfigurationTests {
             }
             files.delete(stored.getFileId());
         }
-        assertTrue(calls.stream().anyMatch(line -> line.startsWith("DELETE /test-bucket/" + cloud.getObjectKey())));
+        assertTrue(calls.stream().anyMatch(line -> line.startsWith("DELETE /test-bucket/" + managed(cloud.getObjectKey()))));
     }
 
     @Test
@@ -177,7 +275,7 @@ class S3ConfigurationTests {
         uploads.write(id, 1, new MockMultipartFile("file", MERGED.substring(0, PART_SIZE).getBytes()));
         var published = uploads.complete(id);
         String hash = DigestUtils.sha256Hex(MERGED);
-        String get = "GET /other-bucket/" + published.getObjectKey();
+        String get = "GET /other-bucket/" + managed(published.getObjectKey());
         assertNull(published.getChecksum());
         assertTrue(files.find(hash, MERGED.length(), "other-bucket", "S3").isEmpty());
         assertFalse(calls.stream().anyMatch(line -> line.startsWith(get)));
@@ -219,7 +317,7 @@ class S3ConfigurationTests {
         var published = uploads.complete(id);
         assertEquals(hash, published.getChecksum());
         assertEquals(1, calls.stream().filter(line -> line.startsWith("POST /other-bucket/"
-                + task.getObjectKey() + "?uploadId=")).count());
+                + managed(task.getObjectKey()) + "?uploadId=")).count());
         files.delete(published.getFileId());
     }
 
@@ -228,7 +326,7 @@ class S3ConfigurationTests {
         var data = new MockMultipartFile("file", "retry.jpg", "image/jpeg", "retry-body".getBytes());
         var file = uploads.simple(data, "other-bucket", "S3");
         assertEquals(DigestUtils.sha256Hex("retry-body"), file.getChecksum());
-        assertEquals(2, calls.stream().filter(line -> line.startsWith("PUT /other-bucket/" + file.getObjectKey())
+        assertEquals(2, calls.stream().filter(line -> line.startsWith("PUT /other-bucket/" + managed(file.getObjectKey()))
                 && line.endsWith(" retry-body")).count());
         files.delete(file.getFileId());
     }
@@ -299,7 +397,7 @@ class S3ConfigurationTests {
         var source = new MockMultipartFile("file", "large.bin", "application/octet-stream", bytes);
         var file = uploads.simple(source, "test-bucket", "S3");
         try {
-            String path = "/test-bucket/" + file.getObjectKey();
+            String path = "/test-bucket/" + managed(file.getObjectKey());
             assertTrue(calls.stream().anyMatch(line -> line.startsWith("PUT " + path) && line.endsWith("(large)")));
             assertFalse(expectContinuePuts.contains(path));
             assertEquals(DigestUtils.sha256Hex(bytes), file.getChecksum());
@@ -336,11 +434,31 @@ class S3ConfigurationTests {
                 var uri = exchange.getRequestURI();
                 String method = exchange.getRequestMethod();
                 String query = uri.getQuery() == null ? "" : uri.getQuery();
+                if (uri.getPath().equals("/test-bucket/raidrive.png")) {
+                    var headers = exchange.getResponseHeaders();
+                    headers.set("ETag", "\"dav-version\"");
+                    if (method.equals("PUT")) {
+                        davObject = exchange.getRequestBody().readAllBytes();
+                        exchange.sendResponseHeaders(200,-1);
+                    } else if (method.equals("HEAD")) {
+                        headers.set("Content-Length", Integer.toString(davObject.length));
+                        exchange.sendResponseHeaders(200,-1);
+                    } else {
+                        String range = exchange.getRequestHeaders().getFirst("Range");
+                        String[] bounds = range.substring(6).split("-");
+                        int offset = Integer.parseInt(bounds[0]);
+                        int count = Integer.parseInt(bounds[1]) + 1 - offset;
+                        headers.set("Content-Range","bytes " + range.substring(6) + "/" + davObject.length);
+                        exchange.sendResponseHeaders(206,count);
+                        exchange.getResponseBody().write(davObject,offset,count);
+                    }
+                    return;
+                }
                 if ("PUT".equals(method) && "100-continue".equalsIgnoreCase(exchange.getRequestHeaders().getFirst("Expect"))) {
                     expectContinuePuts.add(uri.getPath());
                 }
                 String request = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-                boolean multipartObject = uri.getPath().matches("/other-bucket/[a-f0-9]{32}[.]bin");
+                boolean multipartObject = uri.getPath().matches("/other-bucket/[.]restfs/app-legacy/[a-f0-9]{2}/[a-f0-9]{2}/[a-f0-9]{32}[.]bin");
                 calls.add(method + " " + uri + " " + (request.length() > 1024 ? "(large)" : request));
                 if (uri.getPath().equals("/test-bucket/disconnected-part") && calls.stream()
                         .filter(line -> line.startsWith("PUT /test-bucket/disconnected-part?")).count() == 1) {
@@ -356,7 +474,9 @@ class S3ConfigurationTests {
                         body = "<Error><Code>AccessDenied</Code></Error>";
                     } else {
                         body = "<ListBucketResult><IsTruncated>false</IsTruncated>"
-                                + (query.contains("prefix=partial.thumb-") ? "<Contents><Key>partial.thumb-128.jpg</Key></Contents>"
+                                + (davObject == null ? "" : "<Contents><Key>raidrive.png</Key><Size>" + davObject.length + "</Size></Contents>")
+                                + (query.matches(".*(^|&)prefix=(&.*|$)") ? "<Contents><Key>dav-proxy</Key><Size>3</Size></Contents>" : "")
+                                + (query.contains("prefix=" + managed(PARTIAL) + ".thumb-") ? "<Contents><Key>" + managed(PARTIAL) + ".thumb-128.jpg</Key></Contents>"
                                     : query.contains("prefix=photo.thumb-")
                                     ? "<Contents><Key>photo.thumb-128.jpg</Key></Contents>"
                                     + "<Contents><Key>photo.thumb-128.jpg.tmp</Key></Contents>" : "")
@@ -364,7 +484,7 @@ class S3ConfigurationTests {
                     }
                 } else if (method.equals("POST") && query.contains("delete")) {
                     if (request.contains("<Key>lost-delete-")) return;
-                    body = request.contains("<Key>partial</Key>")
+                    body = request.contains("<Key>" + managed(PARTIAL) + "</Key>")
                             ? "<DeleteResult><Error><Key>partial</Key><Code>AccessDenied</Code></Error></DeleteResult>"
                             : "<DeleteResult/>";
                 } else if (query.contains("location")) {
@@ -396,7 +516,12 @@ class S3ConfigurationTests {
                 } else if (method.equals("GET")) {
                     headers.set("Content-Type", "application/octet-stream");
                     String range = exchange.getRequestHeaders().getFirst("Range");
-                    if (uri.getPath().endsWith("/ranges") && range != null) {
+                    if (uri.getPath().endsWith("/dav-proxy") && range != null) {
+                        headers.set("ETag","\"final-etag\"");
+                        headers.set("Content-Range","bytes " + range.substring(6) + "/3");
+                        code = 206;
+                        body = range.equals("bytes=1-2") ? "bc" : "abc";
+                    } else if (uri.getPath().endsWith("/ranges") && range != null) {
                         calls.add(range);
                         code = 206;
                         headers.set("Content-Range", "bytes " + range.substring(6) + "/6");
@@ -452,8 +577,8 @@ class S3ConfigurationTests {
         files.delete(file.getFileId());
         var requests = calls.subList(start, calls.size());
         assertEquals(2, requests.size(), requests.toString());
-        assertTrue(requests.getFirst().contains("prefix=" + file.getObjectKey() + ".thumb-"));
-        assertTrue(requests.getLast().startsWith("DELETE /test-bucket/" + file.getObjectKey() + " "));
+        assertTrue(java.net.URLDecoder.decode(requests.getFirst(), StandardCharsets.UTF_8).contains("prefix=" + managed(file.getObjectKey()) + ".thumb-"));
+        assertTrue(requests.getLast().startsWith("DELETE /test-bucket/" + managed(file.getObjectKey()) + " "));
     }
 
     @Test
@@ -499,7 +624,7 @@ class S3ConfigurationTests {
                                                    @Autowired JdbcTemplate db) {
         var file = uploads.simple(new MockMultipartFile("file", "b.jpg", "image/jpeg", new byte[]{1}),
                 "test-bucket", "S3");
-        db.update("update file_object set object_key='partial' where id=?", file.getId());
+        db.update("update file_object set object_key=? where id=?", PARTIAL, file.getId());
         try {
             assertThrows(io.restfs.storage.StorageException.class, () -> files.delete(file.getFileId()));
             assertEquals("DELETING", db.queryForObject("select status from file_object where id=?",
@@ -520,10 +645,10 @@ class S3ConfigurationTests {
         assertTrue(provider.stat(new ObjectKey("test-bucket", "absent")).isEmpty());
         String id = provider.initiate(key, "text/plain");
         assertEquals("backend-id", id);
-        String etag = provider.writePart(key, id, 1, () -> new ByteArrayInputStream("abc".getBytes()), 3);
+        String etag = provider.writePart(key, id, 1, 0, () -> new ByteArrayInputStream("abc".getBytes()), 3);
         assertEquals("\"part-etag\"", etag);
         provider.complete(key, id, List.of(new StorageProvider.Part(1, etag, 3)));
-        assertEquals(new StorageProvider.Metadata("final-etag", 3), provider.stat(key).orElseThrow());
+        assertEquals(new StorageProvider.Metadata("final-etag", 3, "application/xml"), provider.stat(key).orElseThrow());
         try (var input = provider.open(key, 0, 3)) {
             assertArrayEquals("abc".getBytes(), input.readAllBytes());
         }
@@ -540,7 +665,7 @@ class S3ConfigurationTests {
         var provider = registry.require("S3");
         var key = new ObjectKey("test-bucket", "disconnected-part");
         byte[] bytes = "complete-part".getBytes(StandardCharsets.UTF_8);
-        assertEquals("\"part-etag\"", provider.writePart(key, "backend-id", 2,
+        assertEquals("\"part-etag\"", provider.writePart(key, "backend-id", 2, 3,
                 () -> new ByteArrayInputStream(bytes), bytes.length));
         var attempts = calls.stream().filter(line -> line.startsWith("PUT /test-bucket/disconnected-part?")).toList();
         assertEquals(2, attempts.size());

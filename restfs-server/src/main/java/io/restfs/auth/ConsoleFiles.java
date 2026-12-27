@@ -15,7 +15,6 @@ import java.util.*;
 import static io.restfs.auth.AppRegistry.Permission.*;
 
 @RestController
-@lombok.extern.slf4j.Slf4j
 @RequestMapping("/api/v1/admin")
 @RequiredArgsConstructor
 class ConsoleFiles {
@@ -60,7 +59,7 @@ class ConsoleFiles {
                 });
                 if (signer.isEmpty()) continue;
                 var app = signer.get();
-                if (app.permissions().containsAll(Set.of(READ,SIGN)) && app.allows((String) row.get("storage_id"), (String) row.get("bucket"))) {
+                if (app.permissions().containsAll(Set.of(READ,SIGN))) {
                     row.put("thumbnail",signed(app,fileId,ThumbnailRequest.parse("small",null),900));
                 }
             }
@@ -93,14 +92,15 @@ class ConsoleFiles {
     }
 
     record Lookup(@NotBlank String appId,@Pattern(regexp="[a-f0-9]{64}") @NotNull String checksum,
-                  @PositiveOrZero long size,@NotBlank String bucket,@NotNull String storageId) {}
+                  @PositiveOrZero long size,String space) {}
 
     @PostMapping("/files/check")
     FileMetadata check(@Valid @RequestBody Lookup input) {
-        var access = new Access(apps.requireActive(input.appId()),null);
+        var app = apps.requireActive(input.appId());
+        var access = new Access(app,null);
         access.permit(CHECK);
-        access.backend(input.storageId(),input.bucket());
-        var id = queries.findFile(input.appId(), input.checksum(), input.size(), input.bucket(), input.storageId());
+        var route = app.writable(input.space()).orElseThrow(Access::denied);
+        var id = queries.findFile(input.appId(), input.checksum(), input.size(), route.bucket(), route.storageId());
         return id == null ? null : FileMetadata.from(files.get(id), files);
     }
 
@@ -115,10 +115,10 @@ class ConsoleFiles {
         for (var id : input.ids()) {
             try { files.delete(id); }
             catch (RuntimeException ex) {
-                log.warn("Console deletion failed for file {}", id, ex);
                 failures.add(id);
             }
         }
+        io.restfs.support.RequestLog.partial(failures.size());
         return Map.of("failed",failures);
     }
 

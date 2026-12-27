@@ -33,19 +33,46 @@ final class StorageFactory {
         allowedHosts = Arrays.stream(hosts.split(",")).map(String::trim).filter(s -> !s.isEmpty()).toList();
     }
 
+    enum DownloadMode { PROXY, REDIRECT }
+
     record Settings(List<String> buckets, String endpoint, String region, Boolean pathStyle,
                     Boolean useProxy, String accessKey, String secretKey, String sessionToken,
                     String host, Integer port, String username, String password, String fingerprint, String root,
-                    Map<String, String> folders) {
+                    Map<String, String> folders, String share, String domain, DownloadMode downloadMode,
+                    String publicEndpoint, Integer presignExpireSeconds, Integer previewCacheSeconds,
+                    Boolean signingRequired) {
         Settings {
+            if (blank(share)) share = null;
             folders = folders == null ? Map.of() : Map.copyOf(folders);
+            downloadMode = Objects.requireNonNullElse(downloadMode, DownloadMode.PROXY);
         }
 
         String folder(String bucket) { return folders.getOrDefault(bucket, bucket); }
 
+        boolean sameLocation(StorageType type, Settings other) {
+            return switch (type) {
+                case LOCAL -> true;
+                case S3 -> Objects.equals(endpoint, other.endpoint)
+                        && Boolean.TRUE.equals(pathStyle) == Boolean.TRUE.equals(other.pathStyle)
+                        && Objects.equals(blank(region) ? "us-east-1" : region,
+                                blank(other.region) ? "us-east-1" : other.region);
+                case WEBDAV -> Objects.equals(endpoint, other.endpoint) && Objects.equals(username, other.username);
+                case SMB, SFTP -> {
+                    int defaultPort = type == StorageType.SMB ? 445 : 22;
+                    yield Objects.equals(host, other.host)
+                            && Objects.requireNonNullElse(port, defaultPort).equals(Objects.requireNonNullElse(other.port, defaultPort))
+                            && Objects.equals(root, other.root)
+                            // A NAS can map the same share name to a per-user home directory.
+                            && Objects.equals(username, other.username)
+                            && (type != StorageType.SMB || Objects.equals(share, other.share)
+                                && Objects.equals(Objects.toString(domain, ""), Objects.toString(other.domain, "")));
+                }
+            };
+        }
+
         void validateFolders(String id, StorageType type) {
             if (folders.isEmpty()) return;
-            if ((type != StorageType.LOCAL && type != StorageType.SFTP) || !buckets.containsAll(folders.keySet()))
+            if (type == StorageType.S3 || !buckets.containsAll(folders.keySet()))
                 throw ApiException.invalid("Invalid storage folder mapping");
             var names = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
             for (String bucket : buckets) {
@@ -63,9 +90,16 @@ final class StorageFactory {
 
         @Override public String toString() { return "Storage settings [redacted]"; }
 
+        Settings withSigning(boolean required) {
+            return new Settings(buckets, endpoint, region, pathStyle, useProxy, accessKey, secretKey, sessionToken,
+                    host, port, username, password, fingerprint, root, folders,
+                    share, domain, downloadMode, publicEndpoint, presignExpireSeconds, previewCacheSeconds, required);
+        }
+
         Settings masked() {
             return new Settings(buckets, endpoint, region, pathStyle, useProxy, null, null, null,
-                    host, port, username, null, fingerprint, root, folders);
+                    host, port, username, null, fingerprint, root, folders,
+                    share, domain, downloadMode, publicEndpoint, presignExpireSeconds, previewCacheSeconds, signingRequired);
         }
 
         Settings merge(StorageType type, Settings previous) {
@@ -74,6 +108,8 @@ final class StorageFactory {
             boolean changed = switch (type) {
                 case S3 -> !Objects.equals(endpoint, previous.endpoint);
                 case WEBDAV -> !Objects.equals(endpoint, previous.endpoint) || !Objects.equals(username, previous.username);
+                case SMB -> !Objects.equals(host, previous.host) || !Objects.equals(port, previous.port)
+                        || !Objects.equals(domain, previous.domain) || !Objects.equals(username, previous.username);
                 case SFTP -> !Objects.equals(host, previous.host) || !Objects.equals(port, previous.port)
                         || !Objects.equals(fingerprint, previous.fingerprint) || !Objects.equals(username, previous.username);
                 case LOCAL -> false;
@@ -82,7 +118,8 @@ final class StorageFactory {
             return new Settings(buckets, endpoint, region, pathStyle, useProxy,
                     blank(accessKey) ? previous.accessKey : accessKey, blank(secretKey) ? previous.secretKey : secretKey,
                     blank(sessionToken) ? previous.sessionToken : sessionToken, host, port, username,
-                    blank(password) ? previous.password : password, fingerprint, root, folders);
+                    blank(password) ? previous.password : password, fingerprint, root, folders,
+                    share, domain, downloadMode, publicEndpoint, presignExpireSeconds, previewCacheSeconds, signingRequired);
         }
     }
 
@@ -103,6 +140,29 @@ final class StorageFactory {
         }
     }
 
+    private URI endpoint(String value) {
+        if (blank(value)) throw ApiException.invalid("Endpoint required");
+        URI uri = URI.create(value);
+        if (!Set.of("https", "http").contains(Objects.toString(uri.getScheme(), ""))
+                || uri.getRawUserInfo() != null || uri.getQuery() != null || uri.getFragment() != null
+                || uri.getPort() == 0 || uri.getPort() > 65535)
+            throw ApiException.invalid("Use an HTTP(S) endpoint without credentials or query parameters");
+        checkHost(uri.getHost());
+        return uri;
+    }
+
+    private int smbPort(Settings s) {
+        checkHost(s.host);
+        int port = Objects.requireNonNullElse(s.port, 445);
+        if (port < 1 || port > 65535 || blank(s.username) || blank(s.password))
+            throw ApiException.invalid("SMB host, port and credentials required");
+        return port;
+    }
+
+    List<String> smbShares(Settings s) {
+        return SmbShares.discover(s, smbPort(s));
+    }
+
     StorageProvider create(String id, StorageType type, Settings s) {
         try {
             if (s == null || s.buckets == null || s.buckets.isEmpty() || s.buckets.size() > 32)
@@ -111,14 +171,7 @@ final class StorageFactory {
             s.validateFolders(id, type);
             if (new HashSet<>(s.buckets).size() != s.buckets.size())
                 throw ApiException.invalid("Duplicate bucket");
-            if (type == StorageType.S3 || type == StorageType.WEBDAV) {
-                if (blank(s.endpoint)) throw ApiException.invalid("Endpoint required");
-                URI uri = URI.create(s.endpoint);
-                if (!Set.of("https", "http").contains(Objects.toString(uri.getScheme(), ""))
-                        || uri.getRawUserInfo() != null || uri.getQuery() != null || uri.getFragment() != null)
-                    throw ApiException.invalid("Use an HTTP(S) endpoint without credentials or query parameters");
-                checkHost(uri.getHost());
-            }
+            if (type == StorageType.S3 || type == StorageType.WEBDAV) endpoint(s.endpoint);
             return switch (type) {
                 case LOCAL -> {
                     Path dir = id.equals("LOCAL") ? base : base.resolve(".instances").resolve(id);
@@ -136,8 +189,22 @@ final class StorageFactory {
                     config.setSessionToken(Objects.toString(s.sessionToken, ""));
                     config.setPathStyle(Boolean.TRUE.equals(s.pathStyle));
                     config.setUseProxy(Boolean.TRUE.equals(s.useProxy));
-                    yield new S3StorageProvider(config.s3Client());
+                    if (s.downloadMode != DownloadMode.REDIRECT) yield new S3StorageProvider(config.s3Client());
+                    int ttl = Objects.requireNonNullElse(s.presignExpireSeconds, 900);
+                    if (ttl < 1 || ttl > 604800) throw ApiException.invalid("Invalid presign lifetime");
+                    int cache = Objects.requireNonNullElse(s.previewCacheSeconds, 0);
+                    if (cache < 0 || cache > 604800) throw ApiException.invalid("Invalid preview cache lifetime");
+                    URI target = endpoint(blank(s.publicEndpoint) ? s.endpoint : s.publicEndpoint);
+                    var client = config.s3Client();
+                    try {
+                        yield new S3StorageProvider(client, config.presigner(target), ttl, cache);
+                    } catch (RuntimeException failure) {
+                        client.close();
+                        throw failure;
+                    }
                 }
+                case SMB -> new SmbStorageProvider(s.host, smbPort(s), s.share, s.domain, s.username, s.password,
+                        s.root, s.folders, Boolean.TRUE.equals(s.signingRequired), s.buckets);
                 case SFTP -> {
                     checkHost(s.host);
                     if (blank(s.username) || blank(s.password) || blank(s.root) || blank(s.fingerprint))
@@ -146,9 +213,8 @@ final class StorageFactory {
                             s.fingerprint, s.root, 16, 8, 0, staging(type, id), s.folders);
                 }
                 case WEBDAV -> {
-                    if (s.buckets.size() != 1) throw ApiException.invalid("WebDAV requires one logical bucket");
                     if (blank(s.username) || blank(s.password)) throw ApiException.invalid("WebDAV credentials required");
-                    yield new WebDavStorageProvider(s.endpoint, s.username, s.password, staging(type, id));
+                    yield new WebDavStorageProvider(s.endpoint, s.username, s.password, staging(type, id), s.folders);
                 }
             };
         } catch (IllegalArgumentException e) {
@@ -160,6 +226,7 @@ final class StorageFactory {
         if (provider instanceof StagedStorageProvider staged) staged.probeStaging();
         if (provider instanceof S3StorageProvider s3) settings.buckets.forEach(s3::probe);
         else if (provider instanceof WebDavStorageProvider dav) dav.probe();
+        else if (provider instanceof SmbStorageProvider smb) smb.probe(settings.buckets);
         else if (provider instanceof SftpStorageProvider ssh) ssh.probe();
         else if (provider instanceof LocalStorageProvider local) local.probe();
     }

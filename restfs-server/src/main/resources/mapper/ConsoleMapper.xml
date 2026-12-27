@@ -3,7 +3,7 @@
 <mapper namespace="io.restfs.auth.ConsoleMapper">
     <sql id="fileFields">
         f.id AS cursor_id,f.file_id AS id,f.app_id,f.original_name AS filename,f.content_type,
-        f.external_path,f.storage_id,f.bucket_name AS bucket,f.file_size AS size,f.subject,f.visibility,
+        f.external_path,f.space_code,f.storage_id,f.bucket_name AS bucket,f.file_size AS size,f.subject,f.visibility,
         f.created_at,f.checksum,f.etag,f.status
     </sql>
 

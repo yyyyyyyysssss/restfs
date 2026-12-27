@@ -7,6 +7,7 @@ import { CanvasRenderer } from 'echarts/renderers'
 import dayjs from 'dayjs'
 import {
   appName,
+  errorDetail,
   bytes,
   kindNames,
   prefs,
@@ -102,7 +103,7 @@ export default function Overview({ apps }: { apps: Application[] }) {
   const { data, error } = useApi<Data>('overview', 60000)
   const { data: metrics } = useApi<Metrics>('metrics', 15000)
   const { data: latest } = useApi<Page>('files?order=desc')
-  if (error) return <Alert title={error.message} type="error" />
+  if (error) return <Alert title={errorDetail(error)} type="error" />
   if (!data) return <Spin />
   const sum = (key: 'files' | 'bytes' | 'today') => data.groups.reduce((s, r) => s + Number(r[key]), 0)
   const groups = (field: keyof Group) =>

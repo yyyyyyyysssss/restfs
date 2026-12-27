@@ -1,5 +1,6 @@
 package io.restfs.upload;
 
+import io.restfs.support.JobLog;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -25,11 +26,13 @@ final class MergeExecutor {
     }
 
     void submit(String id, Runnable operation) {
+        String origin = org.slf4j.MDC.get("rid");
         workers.execute(() -> {
-            try {
-                operation.run();
-            } catch (RuntimeException ex) {
-                log.warn("Background merge did not complete for {}: {}", id, ex.getMessage());
+            try (var job = new JobLog("merge", origin)) {
+                job.resource(id);
+                job.processed(1);
+                try { operation.run(); }
+                catch (RuntimeException ex) { job.failure(ex, false); }
             }
         });
     }
@@ -40,7 +43,8 @@ final class MergeExecutor {
             try {
                 renew.run();
             } catch (RuntimeException ex) {
-                log.warn("Cannot renew merge lease for {}", id, ex);
+                log.warn("merge.renew_failed uploadRef={} error={}", io.restfs.support.RequestLog.reference(id),
+                        io.restfs.support.RequestLog.diagnostic(ex));
             }
         }, interval, interval, TimeUnit.MILLISECONDS);
     }

@@ -1,7 +1,11 @@
-import { App } from 'antd'
+import { App, Typography } from 'antd'
+import { createElement } from 'react'
 import { QueryClient, useQuery } from '@tanstack/react-query'
-import type { StorageId, Capabilities, Visibility } from '@restfs/sdk'
+import type { Capabilities, Visibility } from '@restfs/sdk'
+
 import { create } from 'zustand'
+
+type StorageId = string
 
 export const cache = new QueryClient({
   defaultOptions: { queries: { retry: false, staleTime: 15000, refetchOnWindowFocus: false } },
@@ -14,7 +18,7 @@ export const prefs = create<{ en: boolean; dark: boolean; app: string }>(() => (
 export const tr = (zh: string, en: string) => (prefs.getState().en ? en : zh)
 export type Session = { operator: string; csrf: string; expiresAt: number }
 prefs.subscribe(({ app }) => { localStorage.workspace = app })
-export type Placement = { storageId: StorageId; bucket: string; name: string }
+export type Placement = { space: string; storageId: StorageId; bucket: string }
 export type Application = {
   appId: string
   appName: string
@@ -22,6 +26,9 @@ export type Application = {
   locations: Placement[]
   defaultVisibility: Visibility
   maxSize: number
+  webdavMode: 'OFF' | 'READ_ONLY' | 'READ_WRITE'
+  webdavAuth: 'INDEPENDENT' | 'APP_SECRET'
+  webdavPasswordSet: boolean
   status: string
 }
 export type Instance = {
@@ -31,7 +38,7 @@ export type Instance = {
   version: number
   enabled: boolean
   primary: boolean
-  config: { buckets: string[]; endpoint?: string; host?: string; root?: string; folders?: Record<string, string>; [key: string]: unknown }
+  config: { buckets: string[]; endpoint?: string; host?: string; share?: string; root?: string; folders?: Record<string, string>; [key: string]: unknown }
 }
 
 export function mappedFolder(config: Instance['config'], bucket: string) {
@@ -41,14 +48,12 @@ export function mappedFolder(config: Instance['config'], bucket: string) {
 
 export function spaceName(instance: Instance | undefined, bucket: string) {
   if (!instance) return bucket
-  if (instance.type === 'WEBDAV') return tr('根目录', 'Root')
   return mappedFolder(instance.config, bucket) || tr('根目录', 'Root')
 }
 
 export function useSpaces() {
   const {data: instances} = useApi<Instance[]>('storages')
-  return (id: string, bucket: string, alias?: string) => {
-    if (alias !== undefined && alias !== id + ' / ' + bucket) return alias
+  return (id: string, bucket: string) => {
     const instance = instances?.find(row => row.storageId === id)
     if (!instance) return id + ' / ' + bucket
     return instance.name + ' / ' + spaceName(instance, bucket)
@@ -70,6 +75,7 @@ export type Item = {
   size: number
   app_id: string
   external_path?: string
+  space_code?: string
   storage_id: StorageId
   bucket: string
   visibility: Visibility
@@ -100,6 +106,24 @@ export type Overview = {
   refreshed: string
 }
 export const who = ['session']
+
+class ApiError extends Error {
+  constructor(message: string, readonly requestId: string | null) {
+    super(message)
+  }
+}
+
+export function errorDetail(error: unknown) {
+  if (!(error instanceof ApiError) || !error.requestId) return error instanceof Error ? error.message : String(error)
+  const { requestId } = error
+  return createElement('span', null, error.message, ' ',
+    createElement(Typography.Text, {
+      type: 'secondary',
+      title: requestId,
+      copyable: { text: requestId, tooltips: [tr('复制请求 ID', 'Copy request ID'), tr('已复制', 'Copied')] },
+    }, tr('请求 ID ', 'Request ID ') + requestId.slice(0, 8) + '…'))
+}
+
 export async function api<T = void>(
   path: string,
   body?: unknown,
@@ -116,16 +140,17 @@ export async function api<T = void>(
     },
     body: body instanceof Blob ? body : JSON.stringify(body),
   })
+  const requestId = res.headers.get('X-Request-Id')
   const text = await res.text()
   let data
   try {
     data = text ? JSON.parse(text) : null
   } catch {
-    throw Error(tr('服务响应异常', 'Invalid server response'))
+    throw new ApiError(tr('服务响应异常', 'Invalid server response'), requestId)
   }
   if (!res.ok) {
     if (res.status === 401 && session) window.dispatchEvent(new Event('restfs-logout'))
-    throw Error(
+    throw new ApiError(
       data?.message ||
         (
           {
@@ -135,7 +160,8 @@ export async function api<T = void>(
           } as Record<number, string>
         )[res.status] ||
         data?.code ||
-        res.statusText,
+        res.statusText || tr('请求失败', 'Request failed'),
+      requestId,
     )
   }
   return data
@@ -159,7 +185,7 @@ export function useDeletion() {
     }
     keys.forEach(key => deleting.add(key))
     const close = message.loading(tr('正在删除文件…', 'Deleting files…'), 0)
-    void run().catch((e: Error) => { message.error(e.message) }).finally(() => {
+    void run().catch((e: Error) => { message.error(errorDetail(e)) }).finally(() => {
       close()
       keys.forEach(key => deleting.delete(key))
       invalidate('files', 'overview', 'uploads', ...new Set(refresh))
@@ -175,7 +201,12 @@ export function bytes(n: number) {
   }
   return Number(n.toFixed(i ? 1 : 0)) + ' ' + u[i]
 }
-export const appName = (list: Application[], id: string) => list.find((a) => a.appId === id)?.appName || id
+export const appLabel = ({ appName }: Application) =>
+  appName === '个人空间' ? tr('个人空间', 'Personal Space') : appName
+export function appName(list: Application[], id: string) {
+  const app = list.find(a => a.appId === id)
+  return app ? appLabel(app) : id
+}
 export const sign = (id: string, opts: object = {}) =>
   api<{ url: string; expiresAt: string }>('files/' + id + '/signed-urls', {
     expiresIn: 1800,

@@ -69,12 +69,12 @@ internal suspend fun RestFsClient.transfer(
             "File or authorization changed since checkpoint"
         }
     }
-    val initial = app?.let { capabilities() }
+    val space = if (saved != null) null else options.space ?: config.defaultSpace
+    val initial = app?.let { capabilities(space = space) }
     val mode = saved?.mode ?: options.mode ?: if (size >= config.multipartThreshold ||
         size > (initial?.maxSimpleUploadSize ?: Int.MAX_VALUE.toLong())) UploadMode.MULTIPART else UploadMode.SIMPLE
     val request = saved ?: UploadRequest(source.filename, size, options.contentType, mode,
-        options.bucket ?: config.defaultBucket, options.storageId ?: config.defaultStorageId,
-        options.visibility ?: initial?.defaultVisibility)
+        options.visibility ?: initial?.defaultVisibility, space = space)
     val auth = UploadAuth(request, app, uploadProvider)
     val caps = initial ?: http.capabilities(auth.credentials, auth)
     val visibility = auth.resolveVisibility(caps.defaultVisibility, app == null)
@@ -88,7 +88,7 @@ internal suspend fun RestFsClient.transfer(
     val checksum = if (options.deduplicate && cp == null) {
         trusted()
         val hash = source.checksum()
-        val match = check(hash, size, r.bucket, r.storageId)
+        val match = check(hash, size, r.space)
         if (match.found) {
             val file = getFile(requireNotNull(match.fileId))
             if (file.visibility == visibility) {
@@ -103,7 +103,7 @@ internal suspend fun RestFsClient.transfer(
         require(size <= minOf(caps.maxSimpleUploadSize, Int.MAX_VALUE.toLong()))
         val fields = buildMap {
             put("visibility", visibility.name)
-            r.storageId?.let { put("storageId", it) }; r.bucket?.let { put("bucket", it) }
+            r.space?.let { put("space", it) }
         }
         val file = sendChunk(source, 0, size.toInt(), paused, checksum) { bytes, hash ->
             http.request(auth.credentials, "POST", "/files", form(bytes, r.filename, r.contentType, fields),
@@ -117,15 +117,16 @@ internal suspend fun RestFsClient.transfer(
     val fingerprint = cp?.fingerprint ?: source.fingerprint()
     suspend fun progress(uploadId: String) = http.request(auth.credentials, "GET", "/uploads/" + id(uploadId)).session()
     val session = if (saved != null) progress(requireNotNull(saved.uploadId)) else {
-        val storage = r.storageId ?: caps.defaultStorageId
-        val backend = caps.storages.first { it.storageId == storage }
+        val route = r.space ?: caps.defaultSpace
+        val backend = caps.spaces.first { it.space == route }
         val partSize = maxOf((size - 1) / caps.maxParts + 1, backend.minPartSize.toLong(),
             minOf(config.partSize.toLong(), caps.maxPartSize))
         require(partSize <= caps.maxPartSize && partSize <= Int.MAX_VALUE)
         val input = buildJsonObject {
             put("filename", r.filename); put("contentType", r.contentType); put("totalSize", size)
-            put("partSize", partSize); put("storageId", storage); put("visibility", visibility.name)
-            r.bucket?.let { put("bucket", it) }; checksum?.let { put("checksum", it) }
+            put("partSize", partSize);
+            r.space?.let { put("space", it) }; put("visibility", visibility.name)
+            checksum?.let { put("checksum", it) }
         }
         paused.ready()
         http.request(auth.credentials, "POST", "/uploads", input.body(), headers).session()

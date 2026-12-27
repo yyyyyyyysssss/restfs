@@ -53,20 +53,23 @@ class RestFsBackend @JvmOverloads constructor(
 
     @JvmOverloads
     fun createUploadGrant(
-        subject: String, bucket: String, storageId: String, mode: UploadMode, maxSize: Long,
+        subject: String, mode: UploadMode, maxSize: Long,
         grantId: String? = null, uploadId: String? = null, contentType: String? = null,
-        visibility: FileVisibility = FileVisibility.PRIVATE, seconds: Int = 1800
+        visibility: FileVisibility = FileVisibility.PRIVATE, seconds: Int = 1800,
+        space: String? = config.defaultSpace
     ): UploadGrant {
         val jti = grantId ?: UUID.randomUUID().toString()
-        require(listOf(subject, bucket, storageId, jti).all { it.isNotBlank() && it.length <= 128 } && maxSize > 0)
+        require(space == null || space.matches(Regex("[a-z][a-z0-9_-]{0,63}")))
+        require(listOfNotNull(subject, jti).all { it.isNotBlank() && it.length <= 128 } && maxSize > 0)
         if (uploadId != null) { id(uploadId); require(mode == UploadMode.MULTIPART && grantId != null) }
         val issued = now()
         val token = sign("UPLOAD", "restfs-upload", issued, seconds) {
-            put("sub", subject); put("jti", jti); put("bucket", bucket); put("storageId", storageId)
+            put("sub", subject); put("jti", jti)
+            space?.let { put("space", it) }
             put("mode", mode.name); put("maxSize", maxSize); put("visibility", visibility.name)
             uploadId?.let { put("uploadId", it) }; contentType?.let { put("contentType", it) }
         }
-        return UploadGrant(token, jti, bucket, storageId, mode, maxSize, Instant.ofEpochSecond(issued + seconds).toString(), uploadId, visibility)
+        return UploadGrant(token, jti, mode, maxSize, Instant.ofEpochSecond(issued + seconds).toString(), uploadId, visibility, space)
     }
     override fun close() = client.close()
 }

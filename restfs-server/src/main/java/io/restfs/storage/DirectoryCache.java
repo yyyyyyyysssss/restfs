@@ -63,7 +63,11 @@ final class DirectoryCache {
 
     // Capture the whole sorted directory when it fits. Otherwise keep just the
     // requested page and one lookahead entry, without restarting the remote scan.
-    private static final class Listing implements Consumer<Item> {
+    interface Restartable extends Consumer<Item> {
+        void reset();
+    }
+
+    private static final class Listing implements Restartable {
         final NavigableMap<String, Item> items = new TreeMap<>();
         final String cursor;
         final int limit, budget;
@@ -74,6 +78,12 @@ final class DirectoryCache {
             this.cursor = cursor;
             this.limit = limit;
             this.budget = budget;
+        }
+
+        @Override public void reset() {
+            items.clear();
+            weight = 0;
+            overflow = false;
         }
 
         @Override public void accept(Item item) {

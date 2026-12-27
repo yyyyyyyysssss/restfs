@@ -1,5 +1,6 @@
 package io.restfs.auth;
 
+import io.restfs.support.JobLog;
 import io.restfs.api.ApiException;
 import io.restfs.storage.StorageException;
 import org.apache.commons.codec.digest.DigestUtils;
@@ -60,16 +61,37 @@ final class DirectoryUpload {
         finally { active.remove(file); }
     }
 
+    Path beginDavUpload() throws IOException {
+        if (Files.isSymbolicLink(root)) throw new IOException("Invalid staging directory");
+        Files.createDirectories(root);
+        Path part = Files.createTempFile(root, "dav-", ".part");
+        active.add(part);
+        return part;
+    }
+
+    void endDavUpload(Path part) throws IOException {
+        try { Files.deleteIfExists(part); }
+        finally { active.remove(part); }
+    }
+
     @Scheduled(fixedDelay = 3600000)
     void cleanup() throws IOException {
         if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) return;
+        try (var job = new JobLog("staging.cleanup")) {
+            try { cleanup(job); }
+            catch (IOException | RuntimeException ex) { job.failure(ex, true); }
+        }
+    }
+
+    private void cleanup(JobLog job) throws IOException {
         var cutoff = Instant.now().minus(24, ChronoUnit.HOURS);
         try (var parts = Files.newDirectoryStream(root, "*.part")) {
             for (Path part : parts) {
                 if (!active.add(part)) continue;
                 try {
                     if (Files.isRegularFile(part, LinkOption.NOFOLLOW_LINKS)
-                            && Files.getLastModifiedTime(part).toInstant().isBefore(cutoff)) Files.deleteIfExists(part);
+                            && Files.getLastModifiedTime(part).toInstant().isBefore(cutoff)
+                            && Files.deleteIfExists(part)) job.processed(1);
                 } finally { active.remove(part); }
             }
         }

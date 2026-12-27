@@ -1,10 +1,10 @@
-import type { ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { App, Button, Drawer, Input, type DrawerProps } from 'antd'
-import { AudioLines, Copy, FileText, Film, Image, X, type LucideIcon } from 'lucide-react'
+import { AudioLines, Check, Copy, FileText, Film, Image, X, type LucideIcon } from 'lucide-react'
 import { bytes, tr } from './api'
 
 export function SidePanel({ icon: Icon, title, footer, ...props }: DrawerProps & { icon: LucideIcon }) {
-  return <Drawer {...props} rootClassName="rest-panel" size="min(504px, 100vw)"
+  return <Drawer size="min(504px, 100vw)" {...props} rootClassName="rest-panel"
     closable={{ placement: 'end' }} closeIcon={<X size={19}/>}
     title={<div className="panel-title"><span><Icon size={20}/></span>{title}</div>}
     footer={footer && <div className="panel-actions">{footer}</div>}/>
@@ -31,9 +31,15 @@ export function FileSummary({ name, type, size, thumbnail, children }: {
 
 export function Properties({ rows, technical }: { rows: Record<string, string>; technical?: boolean }) {
   const { message, modal } = App.useApp()
-  async function copy(value: string) {
+  const [copied, setCopied] = useState<string>()
+  const timer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(timer.current), [])
+  async function copy(label: string, value: string) {
     try {
       await navigator.clipboard.writeText(value)
+      setCopied(label)
+      window.clearTimeout(timer.current)
+      timer.current = window.setTimeout(() => setCopied(undefined), 1500)
       message.success(tr('已复制', 'Copied'))
     } catch {
       modal.info({content:<Input.TextArea value={value} readOnly autoSize/>})
@@ -43,8 +49,11 @@ export function Properties({ rows, technical }: { rows: Record<string, string>; 
     {Object.entries(rows).map(([label,value]) => <div key={label}>
       <dt>{label}</dt>
       <dd>{value || '—'}</dd>
-      {value && value !== '—' && <Button type="text" size="small" aria-label={tr('复制','Copy ') + label}
-        icon={<Copy size={14}/>} onClick={() => copy(value)}/>}
+      {value && value !== '—' && <Button type="text" size="small"
+        className={copied === label ? 'copy-ok' : undefined}
+        aria-label={tr('复制','Copy ') + label}
+        icon={copied === label ? <Check size={14}/> : <Copy size={14}/>}
+        onClick={() => copy(label, value)}/>}
     </div>)}
   </dl>
 }

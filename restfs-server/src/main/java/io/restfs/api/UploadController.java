@@ -24,6 +24,7 @@ public class UploadController {
             @RequestHeader(value = "Idempotency-Key", required = false) String requestKey) {
         var task = uploads.start(input, requestKey);
         String id = task.getUploadId();
+        io.restfs.support.RequestLog.resource(id);
         return ResponseEntity.created(URI.create("/api/v1/uploads/" + id)).body(uploads.progress(task));
     }
 
@@ -31,6 +32,7 @@ public class UploadController {
     public UploadService.Receipt putPart(@PathVariable String id, @PathVariable int number,
                                          @RequestPart("file") MultipartFile file,
                                          @RequestHeader(value = "X-Part-SHA256", required = false) String checksum) {
+        io.restfs.support.RequestLog.resource(id);
         return uploads.writeAsync(id, number, file, checksum);
     }
 
@@ -41,6 +43,7 @@ public class UploadController {
 
     @PostMapping("/{id}/complete")
     public FileMetadata complete(@PathVariable String id) {
+        io.restfs.support.RequestLog.resource(id);
         return FileMetadata.from(uploads.complete(id), files);
     }
 

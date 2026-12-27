@@ -8,8 +8,8 @@ public interface StorageBrowser {
         public Destination(String bucket, String folder, String name) { this(bucket, folder, name, false, false); }
         public Destination {
             ObjectKey.validateBucket(bucket);
-            if (folder == null || !valid(name) || ObjectKey.thumbnail(name))
-                throw ApiException.invalid("Invalid or reserved filename");
+            if (folder == null || !valid(name))
+                throw ApiException.invalid("Invalid filename");
             validate(folder.isEmpty() ? name : folder + "/" + name);
         }
 
@@ -19,12 +19,12 @@ public interface StorageBrowser {
     enum Action { MKDIR, RENAME, RMDIR }
     record Change(Action action, String bucket, String path, String name, boolean directory, String newName) {
         public Change {
-            if (action == null || bucket == null || !valid(name) || path == null || ObjectKey.thumbnail(name))
+            if (action == null || bucket == null || !valid(name) || path == null)
                 throw ApiException.invalid("Invalid name");
             validate(path.isEmpty() ? name : path + "/" + name);
             if (action != Action.RENAME && !directory) throw ApiException.invalid("Folder required");
             if (action == Action.RENAME) {
-                if (!valid(newName) || ObjectKey.thumbnail(newName)) throw ApiException.invalid("Invalid name");
+                if (!valid(newName)) throw ApiException.invalid("Invalid name");
                 validate(path.isEmpty() ? newName : path + "/" + newName);
             }
         }
@@ -57,8 +57,7 @@ public interface StorageBrowser {
         return name != null && !name.isBlank() && !name.equals(".") && !name.equals("..")
                 && !name.matches(".*[/:\\\\%\\p{Cntrl}].*") && !name.endsWith(".") && !name.endsWith(" ")
                 && name.chars().noneMatch(Character::isISOControl)
-                && !name.matches("(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])(\\..*)?")
-                && !name.endsWith(".parts") && !name.endsWith(".upload") && !name.endsWith(".tmp");
+                && !name.matches("(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])(\\..*)?");
     }
 
     static void validate(String path) {

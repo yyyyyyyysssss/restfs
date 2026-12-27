@@ -2,7 +2,7 @@ package io.restfs.api;
 
 import io.restfs.storage.StorageException;
 import jakarta.servlet.http.HttpServletResponse;
-import lombok.extern.slf4j.Slf4j;
+import io.restfs.support.RequestLog;
 import software.amazon.awssdk.core.exception.SdkClientException;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.*;
@@ -17,26 +17,26 @@ import org.springframework.web.multipart.MultipartException;
 import java.io.IOException;
 
 @RestControllerAdvice
-@Slf4j
 public class ErrorHandler {
     public record ErrorBody(String code, String message) {}
 
     private ResponseEntity<ErrorBody> response(ErrorCode code, String message) {
+        RequestLog.reason(code.name());
         return ResponseEntity.status(code.status()).body(new ErrorBody(code.name(), message));
     }
 
     @ExceptionHandler(AsyncRequestNotUsableException.class)
     public void disconnected(AsyncRequestNotUsableException ex) {
-        log.debug("Async response no longer writable");
+        RequestLog.interrupted("client_disconnect");
     }
 
     @ExceptionHandler(AsyncRequestTimeoutException.class)
     public ResponseEntity<ErrorBody> timeout(HttpServletResponse response) {
         if (response.isCommitted()) {
-            log.debug("Async transfer timed out after headers were sent (status={})", response.getStatus());
+            RequestLog.interrupted("timeout");
             return null;
         }
-        log.warn("Async request timed out before response started");
+        RequestLog.interrupted("timeout");
         prepareJson(response);
         return response(ErrorCode.REQUEST_TIMEOUT, "Request timed out");
     }
@@ -44,7 +44,8 @@ public class ErrorHandler {
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ErrorBody> handle(Exception ex, HttpServletResponse response) {
         if (response.isCommitted()) {
-            log.error("Response interrupted (status={}, type={})", response.getStatus(), response.getContentType(), ex);
+            RequestLog.interrupted("stream_error");
+            RequestLog.failure(ex);
             return null;
         }
         prepareJson(response);
@@ -73,15 +74,13 @@ public class ErrorHandler {
     }
 
     public ResponseEntity<ErrorBody> unavailable(Exception ex) {
+        RequestLog.failure(ex);
         if (ex instanceof StorageException && ex.getCause() instanceof SdkClientException sdk
                 && sdk.getCause() instanceof IOException io && ex.getSuppressed().length == 0) {
-            log.warn("S3 transport failed (operation={}, attempts={}, {}): {}", ex.getMessage(),
-                    sdk.numAttempts(), io.getClass().getSimpleName(), io.getMessage());
-            log.debug("S3 transport failure details", ex);
+            RequestLog.reason("s3_transport");
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header("Retry-After", "1")
                     .body(new ErrorBody(ErrorCode.BACKEND_UNAVAILABLE.name(), "Backend unavailable"));
         }
-        log.error("Backend operation failed", ex);
         return response(ErrorCode.BACKEND_UNAVAILABLE, "Backend unavailable");
     }
 
@@ -101,7 +100,7 @@ public class ErrorHandler {
             return ResponseEntity.status(status).headers(error.getHeaders())
                     .body(new ErrorBody("HTTP_" + status.value(), HttpStatus.valueOf(status.value()).getReasonPhrase()));
         }
-        log.error("Unexpected request failure", ex);
+        RequestLog.failure(ex);
         return response(ErrorCode.INTERNAL_ERROR, "Internal server error");
     }
 }

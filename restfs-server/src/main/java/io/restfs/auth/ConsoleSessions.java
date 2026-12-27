@@ -54,6 +54,7 @@ class ConsoleSessions {
 
     @PostMapping(value = "/login", consumes = "application/json")
     Session login(@RequestBody Login input, HttpServletRequest req, HttpServletResponse res) {
+        io.restfs.support.RequestLog.auth("admin_login");
         if (key.isBlank()) throw Access.denied();
         long now = Instant.now().getEpochSecond();
         synchronized (attempts) {

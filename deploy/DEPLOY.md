@@ -1,5 +1,7 @@
 # RestFS 部署指南
 
+> 当前版本需要新的数据库和独立的存储目录。请在部署前备份旧环境并保留原数据。启动脚本只初始化新表，不会迁移旧的应用绑定、上传任务或托管对象。新对象位于各存储位置的 `.restfs/app-<appId>/` 下。
+
 RestFS 使用单个一体化 `Dockerfile` 打包前端控制台（`restfs-console`）与后端服务（`restfs-server`）：
 
 - **默认 SQLite**：单机部署，一键启动时自动执行建表 SQL 并生成密钥；
@@ -16,6 +18,12 @@ deploy/
 ```
 
 ---
+
+## WebDAV 服务端
+
+已有 `app_space` 且仅缺少 `app.webdav_mode` 的数据库，备份并停服后执行一次 [MySQL](sql/upgrades/webdav-mysql.sql) 或 [SQLite](sql/upgrades/webdav-sqlite.sql) 补列脚本。新库无需重复执行。脚本不迁移更早版本的应用绑定或文件。
+
+应用默认关闭 WebDAV。使用 HTTPS 代理 `/dav/`，保留外部主机和协议、Authorization、Destination、Depth、Overwrite、Range 及条件头，允许扩展 HTTP 方法通过。代理不得直接响应 OPTIONS 或删除 DAV 响应头。上传需要为 `file.root/.direct` 预留暂存空间。详见[服务端说明](../docs/webdav-server.md)。
 
 ## 首次启动
 
@@ -39,6 +47,20 @@ docker compose exec restfs cat /data/state/admin-token
 ## 切换 MySQL（集群部署）
 
 需要多节点集群部署时，使用外部 MySQL 8.0+（各节点共享同一套 MySQL 与相同的 `RESTFS_MASTER_KEY`）：
+
+### 节点配置同步
+
+各节点使用相同的存储加密密钥。如果单独设置了 `RESTFS_STORAGE_MASTER_KEY`，请在所有节点保持一致。多节点使用 LOCAL 存储时，需要将同一份文件目录挂载到所有节点。
+
+| 环境变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `RESTFS_STORAGE_REFRESH_ENABLED` | MySQL 开启，SQLite 关闭 | 控制存储配置轮询 |
+| `RESTFS_STORAGE_REFRESH_INTERVAL` | `30s` | 首次轮询延迟和每轮结束后的等待时间，须为正值 |
+| `RESTFS_APP_CACHE_TTL` | `30s` | 应用身份、密钥、权限和分流规则的缓存期限，设为 `0s` 可关闭缓存 |
+
+控制台保存后，当前节点立即更新存储快照。其他节点轮询实例 ID、版本、启用和默认状态，按需获取变更的配置。读取或初始化失败时保留上次成功的快照，下一轮重试。存储同步和应用缓存分别生效，新建存储后建议等各节点均可见再切换应用分流。
+
+禁用应用或轮换密钥后，其他节点在缓存到期前仍可能接受旧凭证。配置轮询和应用缓存均不提供即时撤销保证。无需新增数据库表。
 
 ### 1. 手动建库并执行 SQL
 

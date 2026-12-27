@@ -1,12 +1,10 @@
-export type StorageId = string;
 export type Mode = 'SIMPLE' | 'MULTIPART';
 export type Visibility = 'PUBLIC' | 'PRIVATE';
 export type Phase = 'PREPARING' | 'UPLOADING' | 'PAUSED' | 'MERGING' | 'COMPLETED' | 'FAILED' | 'CANCELED';
 
 export interface FileMetadata {
+  space: string | null;
   id: string;
-  bucket: string;
-  storageId: StorageId;
   filename: string;
   contentType: string;
   size: number;
@@ -22,14 +20,13 @@ export interface Capabilities {
   maxSimpleUploadSize: number;
   maxPartSize: number;
   maxParts: number;
-  defaultStorageId: StorageId | null;
+  defaultSpace: string | null;
   defaultVisibility?: Visibility;
-  storages: {storageId: StorageId; minPartSize: number}[];
+  spaces: {space: string; minPartSize: number}[];
 }
 export interface Session {
+  space: string | null;
   uploadId: string;
-  bucket: string;
-  storageId: StorageId;
   uploadedBytes: number;
   uploadedParts: number[];
   totalParts: number;
@@ -56,26 +53,25 @@ export interface UploadGrant {
   token: string;
   grantId: string;
   mode: Mode;
-  bucket: string;
-  storageId: StorageId;
+  space?: string;
   maxSize: number;
   expiresAt: string;
   uploadId?: string | null;
   endpoint?: string;
 }
 export interface TokenRequest {
+  space?: string;
   visibility?: Visibility;
   filename: string;
   contentType: string;
   size: number;
   mode: Mode;
-  bucket?: string;
-  storageId?: StorageId;
   grantId?: string;
   uploadId?: string;
   checksum?: string;
 }
 export interface UploadCheckpoint {
+  space?: string;
   visibility?: Visibility;
   uploadId: string;
   grantId?: string;
@@ -84,14 +80,11 @@ export interface UploadCheckpoint {
   lastModified: number;
   fingerprint: string;
   partSize: number;
-  bucket: string;
-  storageId: StorageId;
   expiresAt: string;
 }
 export interface UploadOptions {
+  space?: string;
   token?: string;
-  bucket?: string;
-  storageId?: StorageId;
   mode?: Mode;
   visibility?: Visibility;
   idempotencyKey?: string;
@@ -103,8 +96,7 @@ export interface ClientOptions {
   tokenProvider?: (request: TokenRequest) => Promise<UploadGrant>;
   // Trusted Node.js clients only. Never put APP tokens in a browser.
   appToken?: () => string;
-  defaultBucket?: string;
-  defaultStorageId?: StorageId;
+  defaultSpace?: string;
   partSize?: number;
   multipartThreshold?: number;
   parallelism?: number;

@@ -31,11 +31,31 @@ internal class Payload(private val body: Body) : OutgoingContent.WriteChannelCon
     }
 }
 
-internal class Transport(private val config: ClientConfig) {
+internal class Transport(private val config: ClientConfig, storageFactory: () -> HttpClient = ::platformClient) {
     private val client = config.httpClient?.config { configureRestFs() } ?: platformClient()
-    fun close() = client.close()
+    // A custom RestFS client can install authentication plugins or global headers.
+    // Never let those intercept the object-store request.
+    private val storage = lazy(storageFactory)
+    fun close() {
+        client.close()
+        if (storage.isInitialized()) storage.value.close()
+    }
 
     suspend fun send(method: String, url: String, headers: Map<String, String>, body: Body?, receiver: Receiver?): Response {
+        val result = exchange(client, method, url, headers, body, receiver)
+        if (receiver == null || method != "GET" || result.status != 302) return result
+        val location = result.location ?: return result
+        require(location.startsWith("https://", true) || location.startsWith("http://", true))
+        val target = Url(location)
+        require(target.protocol == URLProtocol.HTTPS ||
+                target.protocol == URLProtocol.HTTP && Url(url).protocol == URLProtocol.HTTP)
+        require(target.user == null && target.password == null)
+        // Only a single download hop. The object store authenticates via the URL.
+        return exchange(storage.value, "GET", location, headers.filterKeys { it == HttpHeaders.Range }, null, receiver)
+    }
+
+    private suspend fun exchange(client: HttpClient, method: String, url: String, headers: Map<String, String>,
+                                 body: Body?, receiver: Receiver?): Response {
         try {
             val verb = HttpMethod.parse(method)
             val outgoing = headers
@@ -52,6 +72,8 @@ internal class Transport(private val config: ClientConfig) {
                 if (payload != null) setBody(Payload(payload))
             }.execute { response ->
                 val status = response.status.value
+                if (receiver != null && status == 302)
+                    return@execute Response(status, "", location = response.headers[HttpHeaders.Location])
                 if (receiver == null || status !in 200..299) {
                     val retryAfter = response.headers[HttpHeaders.RetryAfter]?.let { value ->
                         value.toLongOrNull()?.takeIf { it in 0..Long.MAX_VALUE / 1000 }?.times(1000)

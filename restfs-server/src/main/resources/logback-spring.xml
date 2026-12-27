@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+    <springProperty scope="context" name="consoleFormat" source="logging.structured.format.console" defaultValue="plain"/>
+    <springProperty scope="context" name="fileFormat" source="logging.structured.format.file" defaultValue="plain"/>
+    <condition class="ch.qos.logback.core.boolex.PropertyEqualityCondition">
+        <key>consoleFormat</key>
+        <value>plain</value>
+    </condition>
+    <if>
+        <then><include resource="org/springframework/boot/logging/logback/console-appender.xml"/></then>
+        <else><include resource="org/springframework/boot/logging/logback/structured-console-appender.xml"/></else>
+    </if>
+    <springProperty name="capacity" source="restfs.logging.queue-size" defaultValue="4096"/>
+    <springProperty scope="context" name="fileEnabled" source="restfs.logging.file.enabled" defaultValue="false"/>
+    <appender name="ASYNC_CONSOLE" class="io.restfs.support.BoundedLogAppender">
+        <queueSize>${capacity}</queueSize>
+        <appender-ref ref="CONSOLE"/>
+    </appender>
+    <condition class="ch.qos.logback.core.boolex.PropertyEqualityCondition">
+        <key>fileEnabled</key>
+        <value>true</value>
+    </condition>
+    <if>
+        <then>
+            <springProperty name="directory" source="restfs.logging.file.directory" defaultValue="./logs"/>
+            <property name="LOG_FILE" value="${directory}/restfs.log"/>
+            <condition class="ch.qos.logback.core.boolex.PropertyEqualityCondition">
+                <key>fileFormat</key>
+                <value>plain</value>
+            </condition>
+            <if>
+                <then><include resource="org/springframework/boot/logging/logback/file-appender.xml"/></then>
+                <else><include resource="org/springframework/boot/logging/logback/structured-file-appender.xml"/></else>
+            </if>
+            <appender name="ASYNC_FILE" class="io.restfs.support.BoundedLogAppender">
+                <queueSize>${capacity}</queueSize>
+                <appender-ref ref="FILE"/>
+            </appender>
+            <root level="INFO">
+                <appender-ref ref="ASYNC_FILE"/>
+            </root>
+        </then>
+    </if>
+    <root level="INFO">
+        <appender-ref ref="ASYNC_CONSOLE"/>
+    </root>
+</configuration>

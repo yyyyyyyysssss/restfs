@@ -29,7 +29,7 @@ class BrowserCors {
         config.setAllowedHeaders(List.of("Authorization", "Content-Type", "Idempotency-Key", "X-Checksum-SHA256",
                 "X-Part-SHA256", "Range", "If-Range", "If-None-Match", "If-Modified-Since"));
         config.setExposedHeaders(List.of("ETag", "Content-Length", "Content-Range", "Accept-Ranges",
-                "Content-Disposition", "Location", "Retry-After"));
+                "Content-Disposition", "Location", "Retry-After", "X-Request-Id"));
         config.setMaxAge(600L);
         var bean = new FilterRegistrationBean<>(new CorsFilter(request -> config));
         bean.addUrlPatterns("/api/v1/files/*", "/api/v1/uploads/*", "/api/v1/signed/*",

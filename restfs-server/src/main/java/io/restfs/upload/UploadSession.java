@@ -20,6 +20,7 @@ public class UploadSession {
     private String subject;
     private FileVisibility visibility;
     private String requestKey;
+    private String spaceCode;
     private String expectedChecksum;
     private Long fileObjectId;
     private String storageId;
@@ -48,6 +49,6 @@ public class UploadSession {
     private LocalDateTime updatedAt;
 
     public ObjectKey location() {
-        return new ObjectKey(bucketName, objectKey);
+        return new ObjectKey(bucketName, objectKey, null, appId);
     }
 }

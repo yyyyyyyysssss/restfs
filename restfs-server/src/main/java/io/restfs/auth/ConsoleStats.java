@@ -22,8 +22,8 @@ class ConsoleStats {
 
     @GetMapping("/storage-config")
     Map<String,Object> types() {
-        return Map.of("storageIds",storage.ids(),"instanceBuckets",storage.bucketMap(),"defaultStorageId",storage.defaultStorageId(),"buckets",buckets.names(),
-                "defaultBucket",buckets.resolve(null),"limits",uploads.capabilities());
+        return Map.of("storageIds",storage.ids(),"instanceBuckets",storage.bucketMap(),"defaultStorageId",Objects.toString(storage.defaultStorageId(),""),"buckets",buckets.names(),
+                "defaultBucket",storage.defaultStorageId() == null ? "" : buckets.resolve(null),"limits",uploads.capabilities());
     }
 
     @GetMapping("/buckets")

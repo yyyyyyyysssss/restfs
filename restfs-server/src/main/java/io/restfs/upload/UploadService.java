@@ -76,9 +76,9 @@ public class UploadService {
     private static final int MAX_PARTS = 10_000;
     private static final Pattern SHA256 = Pattern.compile("[a-f0-9]{64}");
 
-    public record Backend(String storageId, int minPartSize) {}
-    public record Capabilities(String defaultStorageId, FileVisibility defaultVisibility, long maxFileSize, long maxSimpleUploadSize, long maxPartSize, int maxParts,
-                               List<String> checksumAlgorithms, List<Backend> storages) {}
+    public record Backend(String space, int minPartSize) {}
+    public record Capabilities(String defaultSpace, FileVisibility defaultVisibility, long maxFileSize, long maxSimpleUploadSize, long maxPartSize, int maxParts,
+                               List<String> checksumAlgorithms, List<Backend> spaces) {}
 
     private long partLimit() {
         long servletLimit = multipart.getMaxFileSize().toBytes();
@@ -86,9 +86,11 @@ public class UploadService {
     }
 
     public Capabilities capabilities() {
-        return new Capabilities(registry.visibleDefault(), Access.current().defaultVisibility(), maxSize, Math.min(maxSize, partLimit()), partLimit(), MAX_PARTS,
-                List.of(ChecksumAlgorithm.SHA256.algorithm()), registry.visibleIds().stream().sorted()
-                .map(t -> new Backend(t, registry.require(t).minimumPartSize())).toList());
+        var access = Access.current();
+        var routes = access.spaces(registry.ids());
+        return new Capabilities(routes.defaultSpace(), Access.current().defaultVisibility(), maxSize, Math.min(maxSize, partLimit()), partLimit(), MAX_PARTS,
+                List.of(ChecksumAlgorithm.SHA256.algorithm()), routes.spaces().stream()
+                .map(t -> new Backend(t, registry.require(access.storageFor(t)).minimumPartSize())).toList());
     }
 
     private static String keyHash(String key) {
@@ -132,7 +134,7 @@ public class UploadService {
         var saved = sessions.selectOne(Wrappers.lambdaQuery(UploadSession.class)
                 .eq(UploadSession::getRequestKey, task.getRequestKey()));
         if (saved == null) return null;
-        if (!Objects.equals(saved.getSubject(), task.getSubject()) || !saved.getAppId().equals(task.getAppId())
+        if (!Objects.equals(saved.getSpaceCode(), task.getSpaceCode()) || !Objects.equals(saved.getSubject(), task.getSubject()) || !saved.getAppId().equals(task.getAppId())
                 || saved.getVisibility() != task.getVisibility() || !saved.getOriginalName().equals(task.getOriginalName())
                 || !saved.getContentType().equals(task.getContentType())
                 || !saved.getTotalSize().equals(task.getTotalSize())
@@ -140,7 +142,11 @@ public class UploadService {
                 || !saved.getStorageId().equals(task.getStorageId())
                 || !saved.getBucketName().equals(task.getBucketName())
                 || !Objects.equals(saved.getExpectedChecksum(), task.getExpectedChecksum())) throw keyConflict();
-        return require(saved);
+        var authorized = require(saved);
+        var storage = registry.require(saved.getStorageId());
+        if (storage.type().multipartStrategy() == MultipartStrategy.POSITIONAL && saved.getStatus() == PENDING)
+            return preparePositional(saved, storage);
+        return authorized;
     }
 
     public UploadSession start(UploadRequest request, String requestKey) {
@@ -156,6 +162,7 @@ public class UploadService {
         if (size > maxSize || partSize > partLimit() || count > MAX_PARTS) {
             throw new ApiException(ErrorCode.UPLOAD_LIMIT, "Upload exceeds configured limits");
         }
+        Access.current().select(request.space());
         String storageId = registry.resolve(request.storageId());
         var storage = registry.require(storageId);
         if (count > 1 && partSize < storage.minimumPartSize()) {
@@ -182,6 +189,7 @@ public class UploadService {
         task.setExpectedChecksum(request.checksum());
         var access = Access.current();
         task.setAppId(access.appId());
+        task.setSpaceCode(access.spaceCode());
         task.setSubject(access.subject());
         task.setVisibility(request.visibility() == null ? Access.current().defaultVisibility() : request.visibility());
         access.upload(Access.Mode.MULTIPART, storageId, task.getBucketName(), size, type, task.getVisibility());
@@ -190,12 +198,14 @@ public class UploadService {
             var saved = previous(task);
             if (saved != null) return saved;
         }
-        task.setStorageUploadId(storage.initiate(task.location(), type));
+        // SMB has a deterministic backend ID. Persist ownership before creating anything on the NAS.
+        boolean positional = storage.type().multipartStrategy() == MultipartStrategy.POSITIONAL;
+        task.setStorageUploadId(positional ? task.getObjectKey() : storage.initiate(task.location(), type));
         try {
             create(task.getRequestKey(), () -> sessions.insert(task));
         } catch (RuntimeException ex) {
             try {
-                storage.abort(task.location(), task.getStorageUploadId());
+                if (!positional) storage.abort(task.location(), task.getStorageUploadId());
             } catch (RuntimeException cleanup) {
                 ex.addSuppressed(cleanup);
             }
@@ -206,8 +216,22 @@ public class UploadService {
             }
             throw ex;
         }
-        remember(task);
-        return task;
+        var created = positional ? preparePositional(task, storage) : task;
+        if (created.getStatus() == PENDING) remember(created);
+        return created;
+    }
+
+    private UploadSession preparePositional(UploadSession task, StorageProvider storage) {
+        storage.initiate(task.location(), task.getContentType());
+        // A duplicate start can arrive at the NAS after cancellation or publication.
+        var current = sessions.selectById(task.getId());
+        if (current == null || switch (current.getStatus()) {
+            case PENDING, UPLOADING, FAILED -> false;
+            case MERGING, RECOVERING -> storage.stat(task.location()).isPresent();
+            default -> true;
+        }) storage.abort(task.location(), task.getStorageUploadId());
+        if (current == null) throw ApiException.missing("Upload");
+        return require(current);
     }
 
     private String validate(String name, String type) {
@@ -264,7 +288,7 @@ public class UploadService {
         storageId = registry.resolve(storageId);
         var storage = registry.require(storageId);
         final String destination = storageId;
-        var key = new ObjectKey(registry.bucket(storageId, bucket), ObjectKey.generate(name, type));
+        var key = new ObjectKey(registry.bucket(storageId, bucket), ObjectKey.generate(name, type), null, Access.current().appId());
         var access = Access.current();
         access.upload(Access.Mode.SIMPLE, storageId, key.bucket(), size, type, visibility);
         FileObject pending;
@@ -273,7 +297,7 @@ public class UploadService {
         } catch (DuplicateKeyException duplicate) {
             if (hash == null) throw duplicate;
             var saved = files.byRequestKey(hash);
-            if (saved == null || !access.appId().equals(saved.getAppId()) || saved.getVisibility() != visibility
+            if (saved == null || !access.appId().equals(saved.getAppId()) || !access.spaceCode().equals(saved.getSpaceCode()) || saved.getVisibility() != visibility
                     || !Objects.equals(saved.getSubject(), access.subject())) throw keyConflict();
             if (!saved.getStorageId().equals(storageId) || !saved.getBucketName().equals(key.bucket())
                     || !saved.getOriginalName().equals(name) || !saved.getContentType().equals(type)
@@ -335,7 +359,7 @@ public class UploadService {
     }
 
 
-    public record Progress(String uploadId, String bucket, String storageId, UploadStatus status, int totalParts,
+    public record Progress(String uploadId, String space, UploadStatus status, int totalParts,
                            long totalSize, long uploadedBytes, List<Integer> uploadedParts, FileMetadata file, Instant expiresAt,
                            int partSize, String filename, String contentType, String checksum, ErrorCode errorCode) {
         @com.fasterxml.jackson.annotation.JsonProperty("fileId")
@@ -360,7 +384,7 @@ public class UploadService {
                     ? ErrorCode.CHECKSUM_MISMATCH : ErrorCode.BACKEND_UNAVAILABLE;
             default -> null;
         };
-        return new Progress(task.getUploadId(), task.getBucketName(), task.getStorageId(), task.getStatus(),
+        return new Progress(task.getUploadId(), task.getSpaceCode(), task.getStatus(),
                 task.getTotalParts(), task.getTotalSize(), task.getUploadedBytes(), numbers,
                 files.findReadyByObjectId(task.getFileObjectId()).map(file -> FileMetadata.from(file, files)).orElse(null),
                 task.getExpiresAt().toInstant(ZoneOffset.UTC), task.getPartSize(), task.getOriginalName(),
@@ -373,7 +397,7 @@ public class UploadService {
     // Cache immutable routing only. Validity, ownership of the lease and progress always live in SQL.
     private record Plan(long taskId, String storage, ObjectKey key, String backendId,
                         int partSize, int totalParts, long size, String appId, String subject,
-                        String requestKey, String contentType, FileVisibility visibility) {
+                        String requestKey, String spaceCode, String contentType, FileVisibility visibility) {
         void checkSize(int number, long length) {
             if (number < 1 || number > totalParts || length != Math.min(partSize, size - (number - 1L) * partSize)) {
                 throw ApiException.invalid("Invalid part number or length");
@@ -390,7 +414,7 @@ public class UploadService {
     private Plan remember(UploadSession task) {
         var plan = new Plan(task.getId(), task.getStorageId(), task.location(), task.getStorageUploadId(),
                 task.getPartSize(), task.getTotalParts(), task.getTotalSize(), task.getAppId(),
-                task.getSubject(), task.getRequestKey(), task.getContentType(), task.getVisibility());
+                task.getSubject(), task.getRequestKey(), task.getSpaceCode(), task.getContentType(), task.getVisibility());
         plans.put(task.getUploadId(), plan);
         return plan;
     }
@@ -473,8 +497,8 @@ public class UploadService {
         }
         var cached = plans.get(id);
         var plan = cached != null ? cached : remember(lookup(id, false));
-        if (cached != null) Access.current().session(id, plan.appId(), plan.subject(), plan.requestKey(),
-                plan.storage(), plan.key().bucket(), plan.size(), plan.contentType(), plan.visibility());
+        if (cached != null) Access.current().session(id, plan.appId(), plan.subject(), plan.requestKey(), plan.spaceCode(),
+                plan.size(), plan.contentType(), plan.visibility());
         plan.checkSize(number, data.getSize());
         if (expected != null && !SHA256.matcher(expected).matches()) throw ApiException.invalid("Invalid part SHA-256");
         String checksum = expected == null ? digest(data) : expected;
@@ -496,10 +520,15 @@ public class UploadService {
 
     private boolean storePart(Plan plan, UploadPart part, MultipartFile data, String expected) {
         try {
-            // With a declared digest, verify while streaming. Only verified parts may become READY.
-            var source = expected == null ? null : new UploadSource(data);
-            String etag = registry.require(plan.storage()).writePart(plan.key(), plan.backendId(),
-                    part.getPartNumber(), source != null ? source : () -> open(data), data.getSize());
+            var storage = registry.require(plan.storage());
+            // Even a writer that lost its lease may overlap a retry. Verify before touching shared bytes.
+            boolean positional = storage.type().multipartStrategy() == MultipartStrategy.POSITIONAL;
+            if (positional && expected != null) verify(expected, digest(data));
+            var source = expected == null || positional ? null : new UploadSource(data);
+            int number = part.getPartNumber();
+            long offset = (number - 1L) * plan.partSize();
+            String etag = storage.writePart(plan.key(), plan.backendId(), number, offset,
+                    source != null ? source : () -> open(data), data.getSize());
             if (source != null) verify(expected, source.checksum());
             part.setEtag(etag);
             return Boolean.TRUE.equals(tx.execute(status -> commitPart(part, etag)));
@@ -546,6 +575,27 @@ public class UploadService {
                 .observe(() -> merge(task));
     }
 
+    static String verifyPositional(InputStream input, List<UploadPart> records) throws IOException {
+        var whole = DigestUtils.getSha256Digest();
+        var part = DigestUtils.getSha256Digest();
+        byte[] buffer = new byte[256 * 1024];
+        int expected = 1;
+        for (var receipt : records) {
+            if (receipt.getPartNumber() != expected++ || receipt.getChecksum() == null)
+                throw new StorageException("Missing part receipt");
+            long remaining = receipt.getPartSize();
+            while (remaining > 0) {
+                int count = input.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+                if (count <= 0) throw new EOFException("Incomplete SMB part");
+                part.update(buffer, 0, count);
+                whole.update(buffer, 0, count);
+                remaining -= count;
+            }
+            verify(receipt.getChecksum(), HexFormat.of().formatHex(part.digest()));
+        }
+        return HexFormat.of().formatHex(whole.digest());
+    }
+
     private FileObject merge(UploadSession task) {
         String id = task.getUploadId();
         var storage = registry.require(task.getStorageId());
@@ -571,7 +621,12 @@ public class UploadService {
             var metadata = existing.or(() -> storage.stat(key))
                     .orElseThrow(() -> new StorageException("Object not visible"));
             if (metadata.size() != task.getTotalSize()) throw new StorageException("Final size mismatch");
-            if (task.getExpectedChecksum() != null && checksum == null) {
+            if (storage.type().multipartStrategy() == MultipartStrategy.POSITIONAL) {
+                // Validate each persisted receipt, including after rename succeeded but SQL commit failed.
+                try (var input = storage.openSequential(key, task.getTotalSize())) {
+                    checksum = verifyPositional(input, records);
+                } catch (IOException failure) { throw new StorageException(failure); }
+            } else if (task.getExpectedChecksum() != null && checksum == null) {
                 var digest = DigestUtils.getSha256Digest();
                 try (var in = new java.security.DigestInputStream(storage.openSequential(key, task.getTotalSize()), digest)) {
                     if (in.transferTo(OutputStream.nullOutputStream()) != task.getTotalSize()) {

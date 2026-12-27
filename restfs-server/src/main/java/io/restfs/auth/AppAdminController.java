@@ -31,7 +31,7 @@ class AppAdminController {
     static final String PATH = "/api/v1/admin/apps";
     private final AppRegistry apps;
     private final AppMapper records;
-    private final AppStorageMapper bindings;
+    private final AppSpaceMapper bindings;
     private final UploadSessionMapper sessions;
     private final org.springframework.transaction.support.TransactionTemplate tx;
     private final StorageRegistry storage;
@@ -41,9 +41,23 @@ class AppAdminController {
 
     record Registration(@NotBlank @Size(max = 128) String appName,
                         @Size(min = 1) Set<@NotNull Permission> permissions,
-                        @Size(min = 1, max = 64) List<@NotNull @Valid Location> locations,
+                        @Size(max = 64) List<@NotNull @Valid Location> locations,
                         FileVisibility defaultVisibility,
-                        @Positive Long maxSize) {
+                        @Positive Long maxSize, tools.jackson.databind.JsonNode webdavMode,
+                        tools.jackson.databind.JsonNode webdavAuth) {
+        AppRegistry.WebdavAuth auth() {
+            if (webdavAuth == null || webdavAuth.isMissingNode()) return null;
+            for (var auth : AppRegistry.WebdavAuth.values())
+                if (webdavAuth.isString() && auth.name().equals(webdavAuth.asString())) return auth;
+            throw ApiException.invalid("Invalid WebDAV authentication method");
+        }
+
+        AppRegistry.WebdavMode mode() {
+            if (webdavMode == null || webdavMode.isMissingNode()) return null;
+            for (var mode : AppRegistry.WebdavMode.values())
+                if (webdavMode.isString() && mode.name().equals(webdavMode.asString())) return mode;
+            throw ApiException.invalid("Invalid WebDAV mode");
+        }
     }
 
     @PostMapping(path = PATH, consumes = "application/json", produces = "application/json")
@@ -60,17 +74,19 @@ class AppAdminController {
     private ResponseEntity<AppRegistry.Credentials> save(String id, Registration input, AppRegistry.Status status) {
         var permissions = input.permissions() == null ? Set.of(UPLOAD, READ, GRANT, SIGN, CHECK) : input.permissions();
         var locations = input.locations();
+        if (locations == null && id != null) locations = apps.locations(id);
         if (locations == null) {
             String defaultId = storage.defaultStorageId();
+            if (defaultId == null) throw ApiException.invalid("Select application spaces explicitly");
             String bucket = storage.bucket(defaultId, null);
-            locations = List.of(new Location(defaultId, bucket, defaultId + " / " + bucket));
+            locations = List.of(new Location(defaultId, bucket, "default"));
         }
-        var unique = new HashSet<List<String>>();
+        var codes = new HashSet<String>();
         for (var location : locations) {
+            if (!codes.add(location.space())) throw ApiException.invalid("Duplicate space code");
             storage.bucket(location.storageId(), location.bucket());
-            if (!unique.add(List.of(location.storageId(), location.bucket())))
-                throw ApiException.invalid("Duplicate storage location");
         }
+        if (!codes.contains("default")) throw ApiException.invalid("Default storage is required");
         var visibility = Objects.requireNonNullElse(input.defaultVisibility(), FileVisibility.PRIVATE);
         if (visibility == FileVisibility.PUBLIC && !permissions.contains(PUBLIC))
             throw ApiException.invalid("Public uploads require PUBLIC permission");
@@ -80,24 +96,32 @@ class AppAdminController {
             throw ApiException.invalid("SIGN requires READ");
         if ((permissions.contains(GRANT) || permissions.contains(PUBLIC)) && !permissions.contains(UPLOAD))
             throw ApiException.invalid("GRANT and PUBLIC require UPLOAD");
-        var selected = locations;
+        var selected = List.copyOf(locations);
+        var mode = input.mode();
+        var auth = input.auth();
         if (id != null) {
-            tx.executeWithoutResult(transaction -> {
+            String password = tx.execute(transaction -> {
                 var update = new App(id, input.appName().strip(), null,
                         permissions.stream().map(Enum::name).sorted().collect(Collectors.joining(",")),
-                        visibility, maxSize, status);
+                        visibility, maxSize, status, mode);
                 if (records.updateById(update) == 0) throw ApiException.missing("App");
                 apps.replaceLocations(id, selected);
+                return apps.configureDav(id, mode, auth);
             });
             apps.invalidate(id);
+            if (password != null) return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                    .body(new AppRegistry.Credentials(id, null, password));
             return ResponseEntity.noContent().build();
         }
-        var credentials = tx.execute(transaction -> apps.insert(input.appName().strip(), permissions, selected, visibility, maxSize));
+        var credentials = tx.execute(transaction -> apps.insert(input.appName().strip(), permissions, selected,
+                visibility, maxSize, Objects.requireNonNullElse(mode, AppRegistry.WebdavMode.OFF),
+                Objects.requireNonNullElse(auth, AppRegistry.WebdavAuth.INDEPENDENT)));
         return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore()).body(credentials);
     }
 
     record Listing(String appId, String appName, String status, List<String> permissions,
-                   List<Location> locations, String defaultVisibility, long maxSize) {}
+                   List<Location> locations, String defaultVisibility, long maxSize, AppRegistry.WebdavMode webdavMode,
+                   AppRegistry.WebdavAuth webdavAuth, boolean webdavPasswordSet) {}
 
     @GetMapping(PATH)
     List<Listing> list() {
@@ -106,7 +130,9 @@ class AppAdminController {
             locations.computeIfAbsent(binding.appId(), key -> new ArrayList<>()).add(binding.location());
         return records.listForConsole().stream().map(row -> new Listing(row.getAppId(), row.getAppName(),
                 row.getStatus().name(), List.of(row.getPermissions().split(",")),
-                locations.getOrDefault(row.getAppId(), List.of()), row.getDefaultVisibility().name(), row.getMaxSize())).toList();
+                locations.getOrDefault(row.getAppId(), List.of()), row.getDefaultVisibility().name(), row.getMaxSize(),
+                row.getWebdavMode(), row.isIndependent() ? AppRegistry.WebdavAuth.INDEPENDENT : AppRegistry.WebdavAuth.APP_SECRET,
+                row.isPasswordSet())).toList();
     }
 
     @GetMapping(PATH + "/{id}")
@@ -118,7 +144,10 @@ class AppAdminController {
     @PostMapping(PATH + "/{id}/reset-secret")
     AppRegistry.Credentials rotate(@PathVariable String id) { return apps.rotate(id); }
 
-    record Request(@NotNull Access.Mode mode, String storageId, String bucket,
+    @PostMapping(PATH + "/{id}/reset-webdav-password")
+    AppRegistry.Credentials rotateDav(@PathVariable String id) { return apps.rotateDav(id); }
+
+    record Request(@NotNull Access.Mode mode, String space,
                    @PositiveOrZero long size, FileVisibility visibility, @Size(max=128) String grantId,
                    @Pattern(regexp="[A-Za-z0-9_-]{22}") String uploadId) {}
 
@@ -129,9 +158,12 @@ class AppAdminController {
         access.permit(UPLOAD);
         access.permit(GRANT);
         var visibility = request.visibility() == null ? access.defaultVisibility() : request.visibility();
-        var type = storage.resolve(request.storageId() == null ? access.defaultStorage(null) : request.storageId());
-        var bucket = storage.bucket(type, request.bucket() == null ? access.defaultBucket(type, null) : request.bucket());
-        access.upload(request.mode(), type, bucket, request.size(), "", visibility);
+        String space = Objects.requireNonNullElse(request.space(), "default");
+        if (request.uploadId() == null) {
+            var route = app.writable(space).orElseThrow(Access::denied);
+            storage.bucket(route.storageId(), route.bucket());
+            access.upload(request.mode(), route.storageId(), route.bucket(), request.size(), "", visibility);
+        }
         if (request.size() > limit) throw ApiException.invalid("File too large");
         String grantId = request.grantId() == null ? SecureRandomUtils.newId() : request.grantId();
         if (!grantId.matches("[A-Za-z0-9_-]{22}")) throw ApiException.invalid("Invalid grant");
@@ -139,8 +171,7 @@ class AppAdminController {
         claims.put("sub", "console");
         claims.put("jti", grantId);
         claims.put("mode", request.mode().name());
-        claims.put("bucket", bucket);
-        claims.put("storageId", type);
+        claims.put("space", space);
         claims.put("visibility", visibility.name());
         claims.put("maxSize", Math.max(1,request.size()));
         if (request.uploadId() != null) {
@@ -148,7 +179,7 @@ class AppAdminController {
             if (request.mode() != Access.Mode.MULTIPART || !sessions.exists(Wrappers.lambdaQuery(UploadSession.class)
                     .eq(UploadSession::getUploadId, request.uploadId()).eq(UploadSession::getAppId, id)
                     .eq(UploadSession::getSubject, "console").eq(UploadSession::getRequestKey, hash)
-                    .eq(UploadSession::getStorageId, type).eq(UploadSession::getBucketName, bucket)
+                    .eq(UploadSession::getSpaceCode, space)
                     .eq(UploadSession::getTotalSize, request.size()).eq(UploadSession::getVisibility, visibility)))
                 throw Access.denied();
             claims.put("uploadId",request.uploadId());

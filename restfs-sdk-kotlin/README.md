@@ -2,6 +2,8 @@
 
 Kotlin Multiplatform 客户端，沿用 RestFS v1 的 APP、UPLOAD、DOWNLOAD 签名协议。服务端和客户端分别初始化，应用仅在可信后端保管 AppSecret。
 
+下载遇到 S3 直连时只跟随一次 302，禁止从 HTTPS 降级到 HTTP。对象存储请求使用独立的平台客户端，仅转发 Range。自定义 RestFS HttpClient 的认证插件、默认请求头和专用网络配置不会传给对象存储。请确保直连域名能通过平台默认证书校验。
+
 ## 构建与接入
 
 在仓库根目录使用 JDK 21 和 Gradle 8.10.2。SDK 独立构建，服务端仍用 Maven。
@@ -35,11 +37,13 @@ val links = authorizedFileIds.associateWith { backend.signedUrl(LinkRequest(it),
 val thumb = backend.signedUrl(LinkRequest(fileId, ThumbnailSize.SMALL, ImageFormat.JPEG))
 
 val grant = backend.createUploadGrant(
-    subject = userId, bucket = "restfs", storageId = "LOCAL",
+    subject = userId, space = "media",
     mode = approvedMode, maxSize = approvedBytes,
     grantId = previousGrantId, uploadId = approvedUploadId
 )
 ```
+
+调用 `backend.client.storages()` 查询可写的 `spaces` 和 `defaultSpace`。上传可传 `UploadOptions(space = "media")`，或配置 `ClientConfig(endpoint, defaultSpace = "media")`。不指定空间或传入 `space = "default"` 时使用当前应用默认位置。查重可调用 `client.check(checksum, size, space = "media")`。文件元数据中的 `space` 记录上传时的标识。凭证续签沿用原空间和用户身份，服务端根据已创建的分片任务定位文件。
 
 首次签发时两个 ID 传 null。后端调用 `backend.client` 访问应用接口，APP Token 默认一小时有效，过期前 60 秒内的下一个请求会触发本地重签。应用退出时调用 `backend.close()`。
 
@@ -77,7 +81,7 @@ val config = ClientConfig(
 
 外部注入的 Ktor 客户端由调用方关闭。SDK 复用其引擎，禁用自动重定向。请勿注入带有其他服务默认认证头的客户端。重试回调只提供方法、状态、错误码、次数与等待时间，不传递请求头或 URL。回调可能在不同协程中并发执行。
 
-能力信息默认缓存 5 分钟，设为 0 可关闭。APP 模式支持 `client.capabilities(forceRefresh = true)`。Grant 模式按存储、桶、可见性区分缓存，仍逐次获取和校验授权。
+指定逻辑空间时实时查询能力。其他能力信息默认缓存 5 分钟，设为 0 可关闭。APP 模式支持 `client.capabilities(forceRefresh = true)`。Grant 模式按存储、桶、可见性区分缓存，仍逐次获取和校验授权。
 
 ## 大文件与断点
 

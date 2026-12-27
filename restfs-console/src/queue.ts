@@ -5,7 +5,6 @@ import {
   type UploadCheckpoint,
   type UploadProgress,
   type Session as UploadSession,
-  type StorageId,
   type Visibility,
 } from '@restfs/sdk'
 import { create } from 'zustand'
@@ -17,8 +16,7 @@ export type Target = Direct | {
   mode: 'MANAGED'
   label?: string
   appId: string
-  bucket: string
-  storageId: StorageId
+  space: string
   visibility: Visibility
   deduplicate: boolean
 }
@@ -54,6 +52,11 @@ function client(appId: string) {
   return clients.get(appId)!
 }
 let active = 0
+function refreshUploads() {
+  invalidate('files', 'uploads', 'overview')
+  void cache.invalidateQueries({ predicate: ({queryKey}) =>
+    typeof queryKey[0] === 'string' && queryKey[0].endsWith('/objects') })
+}
 let refreshTimer: number
 let sequence = 0
 const running = new Set<string>()
@@ -149,7 +152,7 @@ async function transfer(j: Job) {
     if (j.target.mode === 'DIRECT') return await direct(j, j.target)
     const sdk = client(j.target.appId)
     const options = {
-      storageId:j.target.storageId, bucket:j.target.bucket,
+      space:j.target.space,
       visibility:j.target.visibility, deduplicate:j.target.deduplicate,
       onProgress: (progress: UploadProgress) => {
         if (progress.phase !== 'CANCELED' && find(j.key)?.task === task)
@@ -168,7 +171,7 @@ async function transfer(j: Job) {
     if (find(j.key)?.task !== task) return
     patch(j.key, { phase: 'COMPLETED', fileId: file.id, file: undefined, task: undefined, cp: undefined })
     clearTimeout(refreshTimer)
-    refreshTimer = window.setTimeout(() => invalidate('files', 'uploads', 'overview'), 400)
+    refreshTimer = window.setTimeout(refreshUploads, 400)
   } catch (e) {
     if (find(j.key)?.task !== task) return
     const cp = j.target.mode === 'DIRECT' ? undefined : (await client(j.target.appId).listPendingUploads()).find((x) => x.uploadId === task?.uploadId)
@@ -204,7 +207,7 @@ async function syncUpload(key: string, sdk: RestFsClient, uploadId: string,
     await sdk.checkpoints.remove(uploadId)
     patch(key, { phase: status === 'COMPLETED' ? 'COMPLETED' : 'CANCELED',
       fileId: session.file?.id, cp: undefined, task: undefined, file: undefined, progress: undefined, error: undefined })
-    if (status === 'COMPLETED') invalidate('files', 'uploads', 'overview')
+    if (status === 'COMPLETED') refreshUploads()
     return true
   }
   if (['MERGING', 'RECOVERING'].includes(status) ||
@@ -241,8 +244,7 @@ export async function restore(appId: string) {
       target: {
         mode: 'MANAGED' as const,
         appId,
-        bucket: cp.bucket,
-        storageId: cp.storageId,
+        space: cp.space ?? 'default',
         visibility: cp.visibility ?? 'PRIVATE' as const,
         deduplicate: false,
       },

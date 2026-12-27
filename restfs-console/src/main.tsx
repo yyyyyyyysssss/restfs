@@ -20,7 +20,7 @@ import {
   Sun,
   UserRound,
 } from 'lucide-react'
-import { api, cache, prefs, tr, useApi, useSpaces, who, type Application, type Config, type Session } from './api'
+import { api, errorDetail, appLabel, cache, prefs, tr, useApi, useSpaces, who, type Application, type Config, type Session } from './api'
 import { Art, Brand } from './Art'
 import { Explorer, directory } from './Explorer'
 import { Files } from './Files'
@@ -32,6 +32,31 @@ const Overview = lazy(() => import('./Overview'))
 
 function Preferences() {
   const { en, dark } = prefs()
+  function toggleTheme(e: React.MouseEvent<HTMLElement>) {
+    const next = !dark
+    const apply = () => {
+      localStorage.theme = next ? 'dark' : 'light'
+      document.documentElement.dataset.theme = next ? 'dark' : 'light'
+      prefs.setState({ dark: next })
+    }
+    const start = (document as Document & { startViewTransition?: (cb: () => void) => { ready: Promise<void> } })
+      .startViewTransition
+    if (!start || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      apply()
+      return
+    }
+    const rect = e.currentTarget.getBoundingClientRect()
+    const x = e.clientX || rect.left + rect.width / 2
+    const y = e.clientY || rect.top + rect.height / 2
+    const r = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y))
+    const transition = start.call(document, apply)
+    transition.ready.then(() => {
+      document.documentElement.animate(
+        { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${r}px at ${x}px ${y}px)`] },
+        { duration: 420, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', pseudoElement: '::view-transition-new(root)' },
+      )
+    }).catch(() => {})
+  }
   return (
     <>
       <Tooltip title={en ? '切换为中文' : 'English'}>
@@ -47,13 +72,11 @@ function Preferences() {
       </Tooltip>
       <Tooltip title={tr('切换主题', 'Theme')}>
         <Button
+          className="theme-btn"
           type="text"
           aria-label="theme"
           icon={dark ? <Sun size={18} /> : <Moon size={18} />}
-          onClick={() => {
-            localStorage.theme = dark ? 'light' : 'dark'
-            prefs.setState({ dark: !dark })
-          }}
+          onClick={toggleTheme}
         />
       </Tooltip>
     </>
@@ -62,7 +85,7 @@ function Preferences() {
 function Login() {
   const [token, setToken] = useState(''),
     [busy, setBusy] = useState(false),
-    [error, setError] = useState('')
+    [error, setError] = useState<React.ReactNode>('')
   async function submit() {
     setBusy(true)
     setError('')
@@ -70,7 +93,7 @@ function Login() {
       const data = await api<Session>('auth/login', { token: token.trim() })
       cache.setQueryData(who, data)
     } catch (e) {
-      setError((e as Error).message)
+      setError(errorDetail(e))
     } finally {
       setBusy(false)
     }
@@ -178,15 +201,15 @@ function Workspace() {
   const managed = ['/', '/transfers'].includes(location.pathname)
   const current = apps?.find(a => a.appId === app)
   const locations = current?.locations || []
-  const keyOf = (l: Application['locations'][number]) => l.storageId + '/' + l.bucket
-  const dest = locations.find(l => keyOf(l) === override) || locations[0]
+  const primary = locations.find(l => l.space === 'default')
+  const dest = locations.find(l => l.space === override) || primary
   const folder = config && location.pathname === '/explorer' ? directory(config, new URLSearchParams(location.search)) : undefined
   const enabled = !!dest && config?.instanceBuckets[dest.storageId]?.includes(dest.bucket)
   const target: Target | undefined = folder?.active
     ? { mode:'DIRECT', conflict, storageId:folder.id, bucket:folder.bucket, path:folder.path }
     : managed && current?.status === 'ACTIVE' && enabled && current.permissions.includes('UPLOAD') && current.permissions.includes('GRANT')
-      ? { mode:'MANAGED', appId:current.appId, storageId:dest.storageId, bucket:dest.bucket,
-          label:space(dest.storageId,dest.bucket,dest.name), visibility:current.defaultVisibility, deduplicate:deduplicate && current.permissions.includes('CHECK') }
+      ? { mode:'MANAGED', appId:current.appId, space:dest.space,
+          label:space(dest.storageId,dest.bucket), visibility:current.defaultVisibility, deduplicate:deduplicate && current.permissions.includes('CHECK') }
       : undefined
   const hint = !current ? tr('请先选择应用','Select a workspace first') :
     !enabled ? tr('存储空间不可用，请选择其他空间','Location unavailable. Select another location.') :
@@ -212,7 +235,7 @@ function Workspace() {
     if (app && !current) prefs.setState({ app: apps.find(a => a.status === 'ACTIVE')?.appId || '' })
     for (const a of apps) void restore(a.appId)
   }, [apps])
-  useEffect(() => { choose('') }, [app, locations[0]?.storageId, locations[0]?.bucket])
+  useEffect(() => { choose('') }, [app, primary?.storageId, primary?.bucket])
   useLayoutEffect(() => {
     const route = window.location.hash
     const blocked = () => route !== window.location.hash || !!document.querySelector('dialog[open], .ant-modal-wrap:not([style*="display: none"]), .ant-drawer-open')
@@ -260,7 +283,7 @@ function Workspace() {
     await api('auth/logout', {})
     window.dispatchEvent(new Event('restfs-logout'))
   }
-  if (error || configError) return <Alert type="error" title={(error || configError)?.message} />
+  if (error || configError) return <Alert type="error" title={errorDetail(error || configError)} />
   if (!apps || !config)
     return (
       <div className="center">
@@ -291,7 +314,7 @@ function Workspace() {
           <div className="line actions">
             <Select className="workspace-switch" aria-label={tr('切换应用','Workspace')} variant="borderless"
               value={app} popupMatchSelectWidth={220} onChange={v => prefs.setState({app:v})}
-              options={[...apps.map(a => ({value:a.appId,label:a.appName})),
+              options={[...apps.map(a => ({value:a.appId,label:appLabel(a)})),
                 {value:'',label:tr('全部应用','All apps')}]}/>
             <Preferences />
             <Button
@@ -331,21 +354,21 @@ function Workspace() {
           </div>
         </div>
       </header>
-      <main>
+      <main className={folder ? 'explorer-layout' : undefined}>
         <div className="line crumb">
           <span className="dot" />
           <span>{managed ? tr('上传空间', 'Upload to') : tr('我的工作区','Workspace')}</span>
           <span>/</span>
           {managed && current ? locations.length > 1 ?
-            <Select variant="borderless" aria-label={tr('上传空间','Upload to')} value={keyOf(dest)}
-              popupMatchSelectWidth={250} onChange={choose} options={locations.map((l,i) => ({
-                value:keyOf(l), label:space(l.storageId,l.bucket,l.name) + (i === 0 ? tr(' · 应用默认',' · App default') : ''),
+            <Select variant="borderless" aria-label={tr('上传空间','Upload to')} value={dest?.space}
+              popupMatchSelectWidth={250} onChange={choose} options={locations.map(l => ({
+                value:l.space, label:space(l.storageId,l.bucket) + (l.space === 'default' ? tr(' · 应用默认',' · App default') : ' · ' + l.space),
                 disabled:!config.instanceBuckets[l.storageId]?.includes(l.bucket)
-              }))}/> : <b className="ellipsis" title={dest && space(dest.storageId,dest.bucket)}>{dest && space(dest.storageId,dest.bucket,dest.name)}</b>
+              }))}/> : <b className="ellipsis" title={dest && space(dest.storageId,dest.bucket)}>{dest && space(dest.storageId,dest.bucket)}</b>
             : <b>{managed ? tr('全部应用','All apps') : nav.find(([route]) => route === location.pathname)?.[1]}</b>}
           {managed && current && !enabled && <small className="danger">{tr('不可用','Unavailable')}</small>}
-          {location.pathname === '/' && current && (locations[0]?.storageId !== config.defaultStorageId ||
-            locations[0]?.bucket !== config.defaultBucket) &&
+          {location.pathname === '/' && current && !!config.defaultStorageId && (primary?.storageId !== config.defaultStorageId ||
+            primary?.bucket !== config.defaultBucket) &&
             <Button size="small" type="link" title={space(config.defaultStorageId, config.defaultBucket)}
               onClick={() => navigate('/apps', {state:{useSystemDefault:current.appId}})}>
               {tr('使用系统默认','Use system default')}
@@ -386,7 +409,7 @@ function Workspace() {
           <CloudUpload size={58} />
           {target.mode === 'DIRECT' ? tr('松开上传到此处','Drop into this folder') : tr('松开即可上传','Drop to upload')}
           <small>{target.mode === 'DIRECT' ? [space(target.storageId,target.bucket),target.path].filter(Boolean).join(' / ')
-            : current?.appName + ' / ' + dest.name}</small>
+            : (current && appLabel(current)) + ' / ' + target.label}</small>
           {target.mode === 'MANAGED' && <small>{tr('拖入目录时仅上传文件','Dropped folders are flattened')}</small>}
         </div>
       )}

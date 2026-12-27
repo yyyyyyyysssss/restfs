@@ -18,20 +18,25 @@ CREATE TABLE IF NOT EXISTS app (
     permissions VARCHAR(256) NOT NULL,
     default_visibility VARCHAR(16) NOT NULL DEFAULT 'PRIVATE',
     max_size BIGINT NOT NULL,
+    webdav_mode VARCHAR(16) NOT NULL DEFAULT 'OFF',
     created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
 );
 
--- Position 0 is the workspace default. Each row authorizes exactly one destination.
-CREATE TABLE IF NOT EXISTS app_storage (
+-- Each application has a default route and optional named routes.
+CREATE TABLE IF NOT EXISTS app_space (
     app_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     storage_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     bucket_name VARCHAR(128) NOT NULL,
-    display_name VARCHAR(128) NOT NULL,
-    sort_order INT NOT NULL,
-    PRIMARY KEY (app_id, storage_id, bucket_name),
-    UNIQUE (app_id, sort_order),
-    INDEX idx_app_storage_instance (storage_id)
+    space_code VARCHAR(64) NOT NULL DEFAULT 'default',
+    PRIMARY KEY (app_id, space_code),
+    INDEX idx_app_space_instance (storage_id)
+);
+
+CREATE TABLE IF NOT EXISTS app_webdav_password (
+    app_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY NOT NULL,
+    password_hash CHAR(64) NULL,
+    FOREIGN KEY (app_id) REFERENCES app(app_id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS upload_grant (
@@ -41,6 +46,7 @@ CREATE TABLE IF NOT EXISTS upload_grant (
 );
 
 CREATE TABLE IF NOT EXISTS file_object (
+    space_code VARCHAR(64),
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     app_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     subject VARCHAR(128),
@@ -71,6 +77,7 @@ CREATE TABLE IF NOT EXISTS file_object (
 );
 
 CREATE TABLE IF NOT EXISTS upload_session (
+    space_code VARCHAR(64) NOT NULL,
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     app_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     subject VARCHAR(128),

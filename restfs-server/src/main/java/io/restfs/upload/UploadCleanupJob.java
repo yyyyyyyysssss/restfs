@@ -1,11 +1,11 @@
 package io.restfs.upload;
 
+import io.restfs.support.JobLog;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import io.restfs.file.FileService;
 import io.restfs.storage.Buckets;
 import io.restfs.storage.StorageRegistry;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -19,7 +19,6 @@ import static io.restfs.upload.UploadStatus.*;
 @Component
 @ConditionalOnProperty(name = "restfs.cleanup.enabled", matchIfMissing = true)
 @RequiredArgsConstructor
-@Slf4j
 public class UploadCleanupJob {
     private final UploadSessionMapper sessions;
     private final UploadService uploads;
@@ -37,39 +36,43 @@ public class UploadCleanupJob {
     @Scheduled(fixedRateString = "${restfs.cleanup.interval:5m}", initialDelayString = "${restfs.cleanup.interval:5m}")
     public void run() {
         if (maintenance.stopping() || !running.tryLock()) return;
+        var job = new JobLog("cleanup");
         try {
             var now = LocalDateTime.now(ZoneOffset.UTC);
             for (var state : new UploadStatus[]{ABORTING, EXPIRING, PENDING, UPLOADING, FAILED}) {
                 if (maintenance.stopping()) return;
-                cleanSessions(state, now);
+                cleanSessions(state, now, job);
             }
             for (var file : files.abandoned(now.minus(expiration), batch)) {
                 if (maintenance.stopping()) return;
                 try {
+                    job.processed(1);
                     files.discard(file);
                 } catch (RuntimeException ex) {
                     maintenance.count("cleanup", "error");
-                    log.warn("Abandoned upload cleanup failed for {}", file.getFileId(), ex);
+                    job.failure(ex, true);
                 }
             }
             for (String id : files.pendingDeletes(batch)) {
                 if (maintenance.stopping()) return;
                 try {
+                    job.processed(1);
                     files.delete(id);
                 } catch (RuntimeException ex) {
                     maintenance.count("cleanup", "error");
-                    log.warn("File deletion failed for {}", id, ex);
+                    job.failure(ex, true);
                 }
             }
         } catch (RuntimeException ex) {
             maintenance.count("cleanup", "error");
-            throw ex;
+            job.failure(ex, true);
         } finally {
             running.unlock();
+            job.close();
         }
     }
 
-    private void cleanSessions(UploadStatus state, LocalDateTime now) {
+    private void cleanSessions(UploadStatus state, LocalDateTime now, JobLog job) {
         var query = Wrappers.lambdaQuery(UploadSession.class)
                 .select(UploadSession::getUploadId)
                 .eq(UploadSession::getStatus, state)
@@ -84,10 +87,11 @@ public class UploadCleanupJob {
         for (var task : sessions.selectList(query.last("LIMIT " + batch))) {
             if (maintenance.stopping()) return;
             try {
+                job.processed(1);
                 uploads.terminate(task.getUploadId(), state != ABORTING);
             } catch (RuntimeException ex) {
                 maintenance.count("cleanup", "error");
-                log.warn("Upload cleanup failed for {}", task.getUploadId(), ex);
+                job.failure(ex, true);
             }
         }
     }

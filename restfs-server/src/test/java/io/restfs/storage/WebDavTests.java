@@ -31,9 +31,9 @@ class WebDavTests {
         });
         server.start();
         try (var dav = new WebDavStorageProvider("http://127.0.0.1:" + server.getAddress().getPort(),
-                "test", "secret", Path.of("target", "webdav-test"))) {
+                "test", "secret", Path.of("target", "webdav-test"), java.util.Map.of())) {
             dav.probe();
-            var controller = new StorageAdminController(null);
+            var controller = new StorageAdminController(null, null);
             for (int code : List.of(200, 301, 401, 403, 404, 405, 500)) {
                 status.set(code);
                 var message = controller.failed(assertThrows(StorageException.class, dav::probe)).get("message");
@@ -117,10 +117,10 @@ class WebDavTests {
             }
         });
         server.start();
-        try (var dav = new WebDavStorageProvider("http://127.0.0.1:" + server.getAddress().getPort() + "/dav", "u", "p", root)) {
+        try (var dav = new WebDavStorageProvider("http://127.0.0.1:" + server.getAddress().getPort() + "/dav", "u", "p", root, java.util.Map.of("docs", ""))) {
             if (digest) {
                 try (var wrong = new WebDavStorageProvider("http://127.0.0.1:" + server.getAddress().getPort() + "/dav/",
-                        "u", "wrong", root)) {
+                        "u", "wrong", root, java.util.Map.of("docs", ""))) {
                     var error = assertThrows(WebDavStorageProvider.ProbeFailure.class, wrong::probe);
                     assertTrue(error.getMessage().contains("401"));
                     assertFalse(error.getMessage().contains("wrong"));
@@ -131,13 +131,13 @@ class WebDavTests {
             try (var in = dav.open(new ObjectKey("docs","ref","my file.txt"),1,3)) {
                 assertEquals("amp", new String(in.readAllBytes(), UTF_8));
             }
-            var key = new ObjectKey("docs", "a".repeat(32));
+            var key = new ObjectKey("docs", "a".repeat(32), null, "alpha");
             String id = dav.initiate(key, "text/plain");
-            var second = dav.writePart(key,id,2,() -> new ByteArrayInputStream("p2".getBytes(UTF_8)),2);
-            var first = dav.writePart(key,id,1,() -> new ByteArrayInputStream("p1".getBytes(UTF_8)),2);
+            var second = dav.writePart(key,id,2, 2,() -> new ByteArrayInputStream("p2".getBytes(UTF_8)),2);
+            var first = dav.writePart(key,id,1, 0,() -> new ByteArrayInputStream("p1".getBytes(UTF_8)),2);
             dav.complete(key,id,List.of(new StorageProvider.Part(1,first,2),new StorageProvider.Part(2,second,2)), "text/plain");
             dav.afterComplete(key,id);
-            assertEquals("p1p2",new String(data.get("/dav/docs/"+key.key()),UTF_8));
+            assertEquals("p1p2",new String(data.get("/dav/.restfs/app-alpha/aa/aa/"+key.key()),UTF_8));
             dav.delete(key);
             assertEquals(1, data.size());
             dav.delete(new ObjectKey("docs", "ref", "my file.txt"));
@@ -146,6 +146,13 @@ class WebDavTests {
             assertTrue(dav.createFile(dest, new ByteArrayInputStream("one".getBytes()), 3, "text/plain"));
             assertFalse(dav.createFile(dest, new ByteArrayInputStream("two".getBytes()), 3, "text/plain"));
             assertEquals("one", new String(data.get("/dav/folder/新 文件.txt"), UTF_8));
+            try (var multi = new WebDavStorageProvider("http://127.0.0.1:" + server.getAddress().getPort() + "/dav",
+                    "u", "p", root, java.util.Map.of("docs", "文档", "media", "Photos"))) {
+                for (String bucket : List.of("docs", "media"))
+                    multi.put(new ObjectKey(bucket, key.key(), null, "alpha"), "text/plain", bucket.getBytes(UTF_8));
+                assertEquals("docs", new String(data.get("/dav/文档/" + key.managedPath()), UTF_8));
+                assertEquals("media", new String(data.get("/dav/Photos/" + key.managedPath()), UTF_8));
+            }
         } finally { server.stop(0); }
     }
 }

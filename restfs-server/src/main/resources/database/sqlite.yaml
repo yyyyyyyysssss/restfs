@@ -16,3 +16,7 @@ spring:
       mode: always
       continue-on-error: false
       schema-locations: classpath:sql/sqlite.sql
+
+restfs:
+  storage:
+    refresh-enabled: ${RESTFS_STORAGE_REFRESH_ENABLED:false}

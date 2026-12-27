@@ -85,7 +85,7 @@ class RestFsTests {
 
     private String uploadImage(byte[] data, String type) throws Exception {
         var response = mvc.perform(multipart(FILES).file(new MockMultipartFile("file", "photo", type, data))
-                        .param("bucket", "imtp"))
+                        .param("space", "local-imtp"))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.width").doesNotHaveJsonPath())
                 .andExpect(jsonPath("$.height").doesNotHaveJsonPath()).andReturn().getResponse();
         return FILES + "/" + json.readTree(response.getContentAsByteArray()).path("id").asString();
@@ -107,7 +107,7 @@ class RestFsTests {
         String small = original + "?thumbnail=small";
         String key = db.queryForObject("select object_key from file_object where file_id=?", String.class,
                 path.substring(FILES.length() + 1));
-        var cached = Path.of("target/test-objects/imtp", key.substring(0, 2), key.substring(2, 4), key + ".thumb-128.png");
+        var cached = Path.of("target/test-objects/imtp/app-legacy", key.substring(0, 2), key.substring(2, 4), key + ".thumb-128.png");
         assertFalse(Files.exists(cached));
         byte[] thumbnail = fetch(small);
         assertArrayEquals(thumbnail, Files.readAllBytes(cached));
@@ -210,7 +210,7 @@ class RestFsTests {
         assertArrayEquals(bytes.toByteArray(), fetch(original));
         String key = db.queryForObject("select object_key from file_object where file_id=?", String.class,
                 path.substring(FILES.length() + 1));
-        var dir = Path.of("target/test-objects/imtp", key.substring(0, 2), key.substring(2, 4));
+        var dir = Path.of("target/test-objects/imtp/app-legacy", key.substring(0, 2), key.substring(2, 4));
         mvc.perform(delete(path)).andExpect(status().isNoContent());
         try (var entries = Files.newDirectoryStream(dir, key + ".thumb-*")) {
             assertFalse(entries.iterator().hasNext());
@@ -307,7 +307,7 @@ class RestFsTests {
     void abandonedSimpleUploadIsHiddenAndRecovered(@Autowired io.restfs.file.FileService files) throws Exception {
         var key = new io.restfs.storage.ObjectKey("imtp", io.restfs.support.SecureRandomUtils.newObjectKey());
         var row = files.begin("LOCAL", key, "abandoned", "text/plain", 3);
-        var dir = Path.of("target/test-objects/imtp", key.key().substring(0, 2), key.key().substring(2, 4));
+        var dir = Path.of("target/test-objects/imtp/app-legacy", key.key().substring(0, 2), key.key().substring(2, 4));
         Files.createDirectories(dir);
         var temp = Files.writeString(dir.resolve(key.key() + ".upload"), "abc");
         mvc.perform(get(FILES + "/" + row.getFileId())).andExpect(status().isNotFound());
@@ -322,8 +322,8 @@ class RestFsTests {
     @Test
     void storageSelection() throws Exception {
         mvc.perform(get("/api/v1/storages")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.defaultStorageId").value("LOCAL"))
-                .andExpect(jsonPath("$.storageIds[0]").value("LOCAL"));
+                .andExpect(jsonPath("$.defaultSpace").value("default"))
+                .andExpect(jsonPath("$.spaces[0]").value("default"));
         for (String type : java.util.List.of("S3", "SFTP", "unknown")) {
             mvc.perform(multipart(FILES).file(new MockMultipartFile("file", "a", "text/plain", "x".getBytes()))
                     .param("storageId", type)).andExpect(status().isBadRequest());
@@ -332,12 +332,12 @@ class RestFsTests {
                     """.formatted(type), 400);
         }
         var task = postJson(UPLOADS, """
-                {"storageId":"LOCAL","filename":"a.txt","totalSize":5,"partSize":3}
+                {"space":"default","filename":"a.txt","totalSize":5,"partSize":3}
                 """, 201);
-        assertEquals("LOCAL", task.path("storageId").asString());
+        assertEquals("default", task.path("space").asString());
         mvc.perform(multipart(FILES).file(new MockMultipartFile("file", "a", "text/plain", "x".getBytes()))
-                .param("storageId", "LOCAL")).andExpect(status().isCreated())
-                .andExpect(jsonPath("$.storageId").value("LOCAL"));
+                .param("space", "default")).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.space").value("default"));
     }
 
     private String start() throws Exception {
@@ -509,7 +509,7 @@ class RestFsTests {
         return db.queryForObject("select bucket_name, object_key from upload_session where upload_id=?",
                 (rs, row) -> {
                     String key = rs.getString("object_key");
-                    return Path.of("target/test-objects", rs.getString("bucket_name"),
+                    return Path.of("target/test-objects", rs.getString("bucket_name"), "app-legacy",
                             key.substring(0, 2), key.substring(2, 4), key + ".parts");
                 }, id);
     }
@@ -622,16 +622,35 @@ class RestFsTests {
         download(FILES + "/" + awaitStatus(id, UploadStatus.COMPLETED).fileId() + "/content", null, 200, "abcde");
     }
 
-    @Test
-    void recoveryOfStaleWriteLease() throws Exception {
+    private String leasedUpload() throws Exception {
         String id = start();
         db.update("""
                 insert into upload_part(task_id,part_number,part_size,checksum,status,lease_until,created_at,updated_at)
                 values((select id from upload_session where upload_id=?),1,3,?,?,'2099-01-01',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
                 """, id, DigestUtils.sha256Hex("abc"), PartStatus.WRITING.name());
         part(id, 1, "abc", 409);
-        mvc.perform(delete(UPLOADS + "/" + id)).andExpect(status().isConflict());
+        return id;
+    }
+
+    private void expirePartLease(String id) {
         db.update("update upload_part set lease_until='2000-01-01' where task_id=(select id from upload_session where upload_id=?)", id);
+    }
+
+    @Test
+    void cancellationFencesWritersUntilCleanup() throws Exception {
+        String id = leasedUpload();
+        mvc.perform(delete(UPLOADS + "/" + id)).andExpect(status().isNoContent());
+        assertEquals(UploadStatus.ABORTING, uploads.progress(id).status());
+        expirePartLease(id);
+        part(id, 1, "abc", 409);
+        uploads.cancel(id);
+        assertEquals(UploadStatus.ABORTED, uploads.progress(id).status());
+    }
+
+    @Test
+    void recoveryOfStaleWriteLease() throws Exception {
+        String id = leasedUpload();
+        expirePartLease(id);
         part(id, 1, "abc", 200);
         assertEquals(3, uploads.progress(id).uploadedBytes());
         uploads.cancel(id);
@@ -723,20 +742,20 @@ class RestFsTests {
         String hash = DigestUtils.sha256Hex(data);
         String query = "{\"size\":10,\"checksum\":\"" + hash + "\"";
         for (String bucket : java.util.List.of("atlas", "imtp")) {
-            String check = query + ",\"bucket\":\"" + bucket + "\"}";
+            String check = query + ",\"space\":\"local-" + bucket + "\"}";
             assertFalse(postJson(FILES + "/check", check, 200).path("found").asBoolean());
             var response = mvc.perform(multipart(FILES).file(
-                        new MockMultipartFile("file", "a.txt", "text/plain", data.getBytes())).param("bucket", bucket))
-                    .andExpect(status().isCreated()).andExpect(jsonPath("$.bucket").value(bucket))
+                        new MockMultipartFile("file", "a.txt", "text/plain", data.getBytes())).param("space", "local-" + bucket))
+                    .andExpect(status().isCreated()).andExpect(jsonPath("$.space").value("local-" + bucket))
                     .andReturn().getResponse();
             String id = json.readTree(response.getContentAsByteArray()).path("id").asString();
             assertEquals(id, postJson(FILES + "/check", check, 200).path("fileId").asString());
             String key = db.queryForObject("select object_key from file_object where file_id=?", String.class, id);
-            assertTrue(Files.exists(Path.of("target/test-objects", bucket, key.substring(0, 2), key.substring(2, 4), key)));
+            assertTrue(Files.exists(Path.of("target/test-objects", bucket, "app-legacy", key.substring(0, 2), key.substring(2, 4), key)));
         }
         assertFalse(postJson(FILES + "/check", query + "}", 200).path("found").asBoolean());
-        String atlas = postJson(FILES + "/check", query + ",\"bucket\":\"atlas\"}", 200).path("fileId").asString();
-        String imtp = postJson(FILES + "/check", query + ",\"bucket\":\"imtp\"}", 200).path("fileId").asString();
+        String atlas = postJson(FILES + "/check", query + ",\"space\":\"local-atlas\"}", 200).path("fileId").asString();
+        String imtp = postJson(FILES + "/check", query + ",\"space\":\"local-imtp\"}", 200).path("fileId").asString();
         assertNotEquals(atlas, imtp);
         mvc.perform(delete(FILES + "/" + atlas)).andExpect(status().isNoContent());
         download(FILES + "/" + imtp + "/content", null, 200, data);
@@ -746,10 +765,10 @@ class RestFsTests {
     @Test
     void uploadAndExpiryUsePersistedBucket() throws Exception {
         String request = """
-                {"filename":"test.txt","totalSize":5,"partSize":3,"bucket":"atlas"}
+                {"filename":"test.txt","totalSize":5,"partSize":3,"space":"local-atlas"}
                 """;
         var session = postJson(UPLOADS, request, 201);
-        assertEquals("atlas", session.path("bucket").asString());
+        assertEquals("local-atlas", session.path("space").asString());
         String id = session.path("uploadId").asString();
         part(id, 2, "de", 200);
         var dir = staging(id);
@@ -757,7 +776,7 @@ class RestFsTests {
         part(id, 1, "abc", 200);
         String fileId = awaitStatus(id, UploadStatus.COMPLETED).fileId();
         assertFalse(Files.exists(dir));
-        mvc.perform(get(FILES + "/" + fileId)).andExpect(jsonPath("$.bucket").value("atlas"));
+        mvc.perform(get(FILES + "/" + fileId)).andExpect(jsonPath("$.space").value("local-atlas"));
         download(FILES + "/" + fileId + "/content", "bytes=1-2", 206, "bc");
         String other = postJson(UPLOADS, request, 201).path("uploadId").asString();
         part(other, 1, "abc", 200);
@@ -778,7 +797,7 @@ class RestFsTests {
         postJson(UPLOADS, """
                 {"bucket":"unknown","filename":"test.txt","totalSize":5,"partSize":3}
                 """, 400);
-        assertEquals("restfs", upload("default").path("bucket").asString());
+        assertEquals("default", upload("default").path("space").asString());
     }
 
     @TestConfiguration
@@ -884,7 +903,7 @@ class RestFsTests {
     void keyedStartResumeAndStrictChecksum() throws Exception {
         mvc.perform(get("/api/v1/upload-capabilities")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.maxParts").value(10000)).andExpect(jsonPath("$.maxPartSize").value(20971520))
-                .andExpect(jsonPath("$.storages[0].minPartSize").value(1));
+                .andExpect(jsonPath("$.spaces[0].minPartSize").value(1));
         String body = """
                 {"filename":"resume.bin","totalSize":5,"partSize":3,"checksum":"%s"}
                 """.formatted(DigestUtils.sha256Hex("abcde"));

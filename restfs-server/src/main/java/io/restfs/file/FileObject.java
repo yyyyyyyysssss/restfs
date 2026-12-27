@@ -14,6 +14,7 @@ public class FileObject {
     private Long id;
     private String fileId;
     private String appId;
+    private String spaceCode;
     private String subject;
     private FileVisibility visibility;
     private String requestKey;
@@ -33,6 +34,6 @@ public class FileObject {
     private LocalDateTime updatedAt;
 
     public ObjectKey location() {
-        return new ObjectKey(bucketName, objectKey, externalPath);
+        return new ObjectKey(bucketName, objectKey, externalPath, appId);
     }
 }

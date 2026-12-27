@@ -64,6 +64,29 @@ function upload(url: string, method: string, headers: Record<string,string>, tra
   });
 }
 
+// Browsers hide a manual 302 (opaqueredirect). Ask RestFS for a readable
+// 204 + Location instead. Node can also consume a legacy server's 302.
+async function download(url: string, headers: Record<string,string>, signal?: AbortSignal) {
+  const source = new URL(url);
+  source.searchParams.set('redirect', 'manual');
+  const options = {signal, credentials:'omit', referrerPolicy:'no-referrer'} as const;
+  const first = await fetch(source.href, {...options, method:'GET', headers, redirect:'manual'});
+  if (first.type === 'opaqueredirect') throw new RestFsError('UNREADABLE_REDIRECT');
+  if (first.status !== 302 && first.status !== 204) return first;
+  const location = first.headers.get('Location');
+  await first.body?.cancel();
+  if (!location) throw new RestFsError('INVALID_REDIRECT');
+  let target: URL;
+  try { target = new URL(location); }
+  catch { throw new RestFsError('INVALID_REDIRECT'); }
+  if (target.username || target.password ||
+      !(target.protocol === 'https:' || (source.protocol === 'http:' && target.protocol === 'http:')))
+    throw new RestFsError('INVALID_REDIRECT');
+  const range = new Headers(headers).get('Range');
+  return fetch(target.href, {...options, method:'GET', redirect:'error',
+    headers:range ? {Range:range} : {}});
+}
+
 export class Http {
   constructor(private base: string, private retries: number, private timeout: number) {}
   async request<T>(method: string, path: string, token: (stale?:string) => Promise<string>,
@@ -83,7 +106,9 @@ export class Http {
         } else {
           const timeout = AbortSignal.timeout(this.timeout);
           const signal = tx.raw ? tx.signal : tx.signal ? AbortSignal.any([tx.signal, timeout]) : timeout;
-          res = await fetch(url, {method, headers, signal, redirect:'error', credentials:'omit',
+          if (tx.raw && method === 'GET') res = await download(url, headers, signal);
+          else res = await fetch(url, {method, headers, signal, redirect:'error',
+            credentials:'omit', referrerPolicy:'no-referrer',
             body: form ? tx.body as FormData : tx.body ? JSON.stringify(tx.body) : undefined});
         }
         if (res.ok) {

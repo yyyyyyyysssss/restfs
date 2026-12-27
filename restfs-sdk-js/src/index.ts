@@ -1,7 +1,7 @@
 import { Http, Pool, RestFsError, id, sleep } from './http.js';
 import { fingerprint, fullHash, sha } from './hash.js';
 import { Checkpoints } from './checkpoint.js';
-import type { Capabilities, ClientOptions, FileMetadata, Mode, Phase, Session, StorageId,
+import type { Capabilities, ClientOptions, FileMetadata, Mode, Phase, Session,
   TokenRequest, UploadCheckpoint, UploadGrant, UploadOptions } from './types.js';
 export * from './types.js';
 export { fullHash } from './hash.js';
@@ -16,7 +16,7 @@ function decode(token: string) {
   const raw = token.split('.')[1].replaceAll('-', '+').replaceAll('_', '/');
   const data = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(raw), c => c.charCodeAt(0))));
   if (data.type !== 'UPLOAD') throw new RestFsError('UPLOAD_TOKEN_REQUIRED');
-  return {token, grantId:data.jti, mode:data.mode, bucket:data.bucket, storageId:data.storageId,
+  return {token, grantId:data.jti, mode:data.mode, space:data.space,
     maxSize:data.maxSize, expiresAt:new Date(data.exp*1000).toISOString(), uploadId:data.uploadId} as UploadGrant;
 }
 
@@ -26,6 +26,7 @@ export class RestFsClient {
   readonly checkpoints: Checkpoints;
   readonly endpoint: string;
   constructor(readonly options: ClientOptions) {
+    if ('defaultBucket' in options || 'defaultStorageId' in options) throw new RestFsError('INVALID_SPACE');
     const url = new URL(options.endpoint);
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash)
       throw new RestFsError('INVALID_ENDPOINT');
@@ -42,11 +43,11 @@ export class RestFsClient {
     if (!this.options.appToken) throw new RestFsError('APP_TOKEN_REQUIRED');
     return this.options.appToken();
   };
-  capabilities(token: Token = this.app) {
-    return this.http.request<Capabilities>('GET','/upload-capabilities',token);
+  capabilities(token: Token = this.app, space?: string) {
+    return this.http.request<Capabilities>('GET','/upload-capabilities' + (space == null ? '' : '?space=' + encodeURIComponent(space)),token);
   }
   storages() {
-    return this.http.request<{defaultStorageId: StorageId | null; storageIds: StorageId[]}>('GET','/storages', this.app);
+    return this.http.request<{defaultSpace: string | null; spaces: string[]}>('GET','/storages', this.app);
   }
   getFile(fileId: string) {
     return this.http.request<FileMetadata>('GET','/files/'+id(fileId),this.app);
@@ -54,9 +55,9 @@ export class RestFsClient {
   delete(fileId: string) {
     return this.http.request<void>('DELETE','/files/'+id(fileId),this.app);
   }
-  check(checksum: string, size: number, bucket = this.options.defaultBucket, storageId = this.options.defaultStorageId) {
+  check(checksum: string, size: number, space = this.options.defaultSpace) {
     return this.http.request<{found:boolean;fileId:string}>('POST','/files/check',this.app,
-      {body:{checksum,size,bucket,storageId}});
+      {body:{checksum,size,space}});
   }
   download(fileId: string, range?: string) {
     return this.http.request<Response>('GET','/files/'+id(fileId)+'/content',this.app,
@@ -172,7 +173,8 @@ export class UploadTask {
       this.refreshing = provider({...this.scope,grantId:this.cp?.grantId ?? this.grant?.grantId,
         uploadId:this.uploadId}).then(grant => {
         const previous = this.cp?.grantId ?? this.grant?.grantId;
-        if (!grant.grantId || (previous && grant.grantId !== previous) || (grant.uploadId && grant.uploadId !== this.uploadId)
+        if (!grant.grantId || (previous && grant.grantId !== previous)
+            || (previous && (grant.space ?? 'default') !== (this.scope.space ?? 'default')) || (grant.uploadId && grant.uploadId !== this.uploadId)
             || (this.cp && grant.mode !== 'MULTIPART') || (this.grant && grant.mode !== this.grant.mode))
           throw new RestFsError('GRANT_MISMATCH');
         this.grant = grant;
@@ -206,9 +208,11 @@ export class UploadTask {
           || cp.fingerprint !== await fingerprint(file))) throw new RestFsError('FILE_CHANGED');
     let mode: Mode = cp ? 'MULTIPART' : options.mode ??
       (file.size >= (config.multipartThreshold ?? 16*1024*1024) ? 'MULTIPART' : 'SIMPLE');
+    const space = cp ? cp.space : options.space ?? config.defaultSpace;
+    if ('bucket' in options || 'storageId' in options || (space != null && !/^[a-z][a-z0-9_-]{0,63}$/.test(space)))
+      throw new RestFsError('INVALID_SPACE');
     const scope: TokenRequest = this.scope = {filename:file.name, contentType:file.type || 'application/octet-stream',
-      size:file.size, mode, visibility:cp?.visibility ?? options.visibility, bucket:cp?.bucket ?? options.bucket ?? config.defaultBucket,
-      storageId:cp?.storageId ?? options.storageId ?? config.defaultStorageId};
+      size:file.size, mode, space, visibility:cp?.visibility ?? options.visibility};
     await this.ready();
     if (options.deduplicate && !cp) {
       if (!scope.visibility && config.appToken)
@@ -218,7 +222,7 @@ export class UploadTask {
         const found = await config.findDuplicate(scope);
         if (found && found.visibility === (scope.visibility ?? 'PRIVATE')) return found;
       } else if (config.appToken) {
-        const match = await client.check(scope.checksum,file.size,scope.bucket,scope.storageId);
+        const match = await client.check(scope.checksum,file.size,scope.space);
         if (match.found) {
           const found = await client.getFile(match.fileId);
           if (found.visibility === (scope.visibility ?? 'PRIVATE')) return found;
@@ -231,11 +235,11 @@ export class UploadTask {
       if ((cp && (this.grant.grantId !== cp.grantId || this.grant.mode !== 'MULTIPART'))
           || (this.grant.uploadId && this.grant.uploadId !== cp?.uploadId)) throw new RestFsError('GRANT_MISMATCH');
       mode = scope.mode = this.grant.mode;
-      scope.bucket = this.grant.bucket;
-      scope.storageId = this.grant.storageId;
+      if (scope.space && (this.grant.space ?? 'default') !== scope.space) throw new RestFsError('GRANT_MISMATCH');
+      scope.space = this.grant.space;
       if (file.size > this.grant.maxSize) throw new RestFsError('UPLOAD_LIMIT');
     }
-    const caps = await client.capabilities(this.token);
+    const caps = await client.capabilities(this.token, cp || this.grant ? undefined : scope.space);
     if (file.size > caps.maxFileSize) throw new RestFsError('UPLOAD_LIMIT');
     if (file.size > caps.maxSimpleUploadSize && mode === 'SIMPLE') {
       if (this.grant || options.mode) throw new RestFsError('UPLOAD_LIMIT');
@@ -249,31 +253,30 @@ export class UploadTask {
       const body = new FormData();
       body.append('file',file,file.name);
       body.append('visibility',visibility);
-      if (scope.bucket) body.append('bucket',scope.bucket);
-      if (scope.storageId) body.append('storageId',scope.storageId);
+      if (scope.space) body.append('space',scope.space);
       if (scope.checksum) headers['X-Checksum-SHA256'] = scope.checksum;
       return client.http.request('POST','/files',this.token,{body,headers,signal,
         progress:n => {this.bytes.set(1,n);this.emit('UPLOADING');}});
     }
     if (!file.size) throw new RestFsError('INVALID_SIZE');
     this.emit('UPLOADING');
-    const storageId = scope.storageId ?? caps.defaultStorageId;
-    const backend = caps.storages.find(x => x.storageId === storageId);
-    if (!backend) throw new RestFsError('INVALID_STORAGE');
-    const partSize = Math.max(Math.ceil(file.size/caps.maxParts),backend.minPartSize,
-      Math.min(caps.maxPartSize,config.partSize ?? 8*1024*1024));
-    if (partSize > caps.maxPartSize) throw new RestFsError('UPLOAD_LIMIT');
     let session: Session;
     if (cp) session = await this.progress();
     else {
+      const route = scope.space ?? caps.defaultSpace;
+      const backend = caps.spaces.find(x => x.space === route);
+      if (!backend) throw new RestFsError('INVALID_STORAGE');
+      const partSize = Math.max(Math.ceil(file.size/caps.maxParts),backend.minPartSize,
+        Math.min(caps.maxPartSize,config.partSize ?? 8*1024*1024));
+      if (partSize > caps.maxPartSize) throw new RestFsError('UPLOAD_LIMIT');
       const stamp = await fingerprint(file);
       await this.ready();
       session = await client.http.request<Session>('POST','/uploads',this.token,{headers,body:{
-        filename:file.name,contentType:scope.contentType,totalSize:file.size,partSize,storageId,
-        bucket:scope.bucket,visibility,checksum:scope.checksum}});
-      this.cp = {visibility,uploadId:session.uploadId,grantId:this.grant?.grantId,filename:file.name,fileSize:file.size,
-        lastModified:file.lastModified,fingerprint:stamp,partSize:session.partSize,bucket:session.bucket,
-        storageId:session.storageId,expiresAt:session.expiresAt};
+        filename:file.name,contentType:scope.contentType,totalSize:file.size,partSize,space:scope.space,
+        visibility,checksum:scope.checksum}});
+      this.cp = {visibility,space:scope.space,uploadId:session.uploadId,grantId:this.grant?.grantId,filename:file.name,fileSize:file.size,
+        lastModified:file.lastModified,fingerprint:stamp,partSize:session.partSize,
+        expiresAt:session.expiresAt};
       if (signal.aborted) { await this.discard(); signal.throwIfAborted(); }
       await client.checkpoints.save(this.cp);
     }

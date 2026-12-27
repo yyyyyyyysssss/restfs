@@ -2,17 +2,33 @@ package io.restfs.storage;
 
 import io.restfs.support.SecureRandomUtils;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /** A bucket and its object name always travel together, including during recovery. */
-public record ObjectKey(String bucket, String key, String externalPath) {
+public record ObjectKey(String bucket, String key, String externalPath, String appId) {
+    public ObjectKey(String bucket, String key, String externalPath) { this(bucket, key, externalPath, null); }
+
+    public ObjectKey sibling(String name) { return new ObjectKey(bucket, name, null, appId); }
+
+    String localPath() {
+        String name = safeFilename();
+        String prefix = appId == null ? "" : "app-" + appId + "/";
+        return prefix + name.substring(0, 2) + "/" + name.substring(2, 4) + "/" + name;
+    }
+
+    String managedPath() {
+        return appId == null ? localPath() : ".restfs/" + localPath();
+    }
+
     public ObjectKey(String bucket, String key) { this(bucket, key, null); }
 
-    String readKey() { return externalPath == null ? key : externalPath; }
+    String readKey() { return externalPath != null ? externalPath : appId == null ? key : managedPath(); }
     private static final Pattern BUCKET = Pattern.compile("[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]");
 
     public ObjectKey {
         validateBucket(bucket);
+        if (appId != null && !appId.matches("[A-Za-z0-9_-]{1,64}")) throw new IllegalArgumentException("Invalid app namespace");
         if (externalPath != null) StorageBrowser.validate(externalPath);
         if (key == null || key.isBlank()) throw new IllegalArgumentException("Empty object key");
     }
@@ -23,9 +39,6 @@ public record ObjectKey(String bucket, String key, String externalPath) {
     private static final Pattern SUFFIX = Pattern.compile("(?i)\\.(tar\\.(?:gz|bz2|xz|zst)|[a-z0-9]{1,16})$");
 
     public static boolean managed(String name) { return ORIGINAL.matcher(name).matches(); }
-    public static boolean thumbnail(String name) {
-        return VARIANT.matcher(name.toLowerCase(Locale.ROOT)).matches();
-    }
 
     public static String generate(String filename, String type) {
         var match = SUFFIX.matcher(filename);
@@ -52,7 +65,7 @@ public record ObjectKey(String bucket, String key, String externalPath) {
                 default -> "";
             };
         }
-        if (!StorageBrowser.valid("file" + suffix.toLowerCase(Locale.ROOT))) suffix = "";
+        if (Set.of(".parts", ".upload", ".tmp").contains(suffix.toLowerCase(Locale.ROOT))) suffix = "";
         return SecureRandomUtils.newObjectKey() + suffix;
     }
 

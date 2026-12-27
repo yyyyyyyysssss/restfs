@@ -25,7 +25,7 @@ abstract class StagedStorageProvider implements StorageProvider {
     }
 
     @Override
-    public String writePart(ObjectKey key, String id, int number, Supplier<InputStream> data, long size) {
+    public String writePart(ObjectKey key, String id, int number, long offset, Supplier<InputStream> data, long size) {
         return staging.writeStagedPart(key, data, size);
     }
 

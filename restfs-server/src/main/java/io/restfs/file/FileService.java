@@ -66,7 +66,7 @@ public class FileService {
 
     private void verifyBackend(FileObject file) {
         Access.current().file(file);
-        if (!registry.ids().contains(file.getStorageId()) || !buckets.names().contains(file.getBucketName())) {
+        if (!registry.bucketMap().getOrDefault(file.getStorageId(), java.util.List.of()).contains(file.getBucketName())) {
             throw ApiException.conflict("File belongs to a different storage backend");
         }
     }
@@ -115,6 +115,7 @@ public class FileService {
                             String requestKey, FileVisibility visibility) {
         var file = metadata(storage, key, name, type, size);
         file.setAppId(Access.current().appId());
+        file.setSpaceCode(Access.current().spaceCode());
         file.setSubject(Access.current().subject());
         file.setVisibility(visibility);
         file.setRequestKey(requestKey);
@@ -155,7 +156,7 @@ public class FileService {
         for (var state : new FileStatus[]{FileStatus.DISCARDING, FileStatus.WRITING}) {
             result.addAll(files.selectList(Wrappers.lambdaQuery(FileObject.class)
                     .select(FileObject::getId, FileObject::getFileId, FileObject::getStatus,
-                            FileObject::getStorageId, FileObject::getBucketName, FileObject::getObjectKey)
+                            FileObject::getStorageId, FileObject::getBucketName, FileObject::getAppId, FileObject::getObjectKey)
                     .eq(FileObject::getStatus, state)
                     .le(FileObject::getUpdatedAt, state == FileStatus.WRITING ? cutoff : LocalDateTime.now(ZoneOffset.UTC))
                     .in(FileObject::getStorageId, registry.ids()).in(FileObject::getBucketName, buckets.names())
@@ -169,6 +170,7 @@ public class FileService {
         var file = metadata(task.getStorageId(), task.location(), task.getOriginalName(),
                 task.getContentType(), task.getTotalSize());
         file.setAppId(task.getAppId());
+        file.setSpaceCode(task.getSpaceCode());
         file.setSubject(task.getSubject());
         file.setVisibility(task.getVisibility());
         file.setEtag(etag);
@@ -183,6 +185,7 @@ public class FileService {
         var file = byFileId(id);
         if (file == null || (file.getStatus() != FileStatus.READY && file.getStatus() != FileStatus.DELETING)) return;
         verifyBackend(file);
+        Access.current().backend(file.getStorageId(), file.getBucketName());
         files.update(Wrappers.lambdaUpdate(FileObject.class).eq(FileObject::getId, file.getId())
                 .eq(FileObject::getStatus, FileStatus.READY).set(FileObject::getStatus, FileStatus.DELETING)
                 .set(FileObject::getUpdatedAt, LocalDateTime.now(ZoneOffset.UTC)));

@@ -1,6 +1,6 @@
 import { useNavigate } from 'react-router-dom'
 import { App, Button, Upload, Progress, Tooltip } from 'antd'
-import { ChevronDown, X, Pause, Play, Check, RotateCw, FolderUp } from 'lucide-react'
+import { ChevronDown, X, Pause, Play, Check, RotateCw, FolderUp, ListChecks } from 'lucide-react'
 import { bytes, Application, prefs, tr, appName, useSpaces } from './api'
 import { queue, control, phases, showQueue, type Job } from './queue'
 
@@ -24,6 +24,9 @@ export function Transfers({ apps, panel = false }: { apps: Application[]; panel?
     control(j, action, file).catch((e) => message.error(e.message))
   const canPause = (j: Job) => j.phase === 'WAITING' || (j.phase === 'UPLOADING' &&
     (j.target.mode === 'DIRECT' ? !!j.checksum : !!j.task?.canPause))
+  const paused = jobs.filter(j => j.phase === 'PAUSED')
+  const pausable = jobs.filter(canPause)
+  const finished = new Set(jobs.filter(j => ['COMPLETED', 'SKIPPED', 'CANCELED'].includes(j.phase)))
   return (
     <section className={panel ? 'queue' : 'surface'}>
       <div className="line spaced">
@@ -32,23 +35,17 @@ export function Transfers({ apps, panel = false }: { apps: Application[]; panel?
         </b>
         {panel && <Button type="text" onClick={() => showQueue(false)} icon={<ChevronDown />} />}
       </div>
-      <div className="line queue-actions">
-        <Button size="small" onClick={() => jobs.filter(canPause).forEach((j) => doIt(j, 'pause'))}>
+      <div className="queue-actions">
+        <Button type="text" icon={<Pause size={15}/>} disabled={!pausable.length}
+          onClick={() => pausable.forEach(j => doIt(j, 'pause'))}>
           {tr('全部暂停', 'Pause all')}
         </Button>
-        <Button
-          size="small"
-          onClick={() => jobs.filter((j) => j.phase === 'PAUSED').forEach((j) => doIt(j, 'resume'))}
-        >
+        <Button type="text" icon={<Play size={15}/>} disabled={!paused.length}
+          onClick={() => paused.forEach(j => doIt(j, 'resume'))}>
           {tr('全部继续', 'Resume all')}
         </Button>
-        <Button
-          size="small"
-          type="text"
-          onClick={() =>
-            queue.setState(s => ({ jobs: s.jobs.filter(j => !jobs.includes(j) || !['COMPLETED', 'SKIPPED', 'CANCELED'].includes(j.phase)) }))
-          }
-        >
+        <Button type="text" icon={<ListChecks size={17}/>} disabled={!finished.size}
+          onClick={() => queue.setState(s => ({ jobs: s.jobs.filter(j => !finished.has(j)) }))}>
           {tr('清除已结束', 'Clear finished')}
         </Button>
       </div>
@@ -108,7 +105,7 @@ export function Transfers({ apps, panel = false }: { apps: Application[]; panel?
               <small className="grow">
                 <span className="job-target">{j.target.mode === 'DIRECT'
                   ? [space(j.target.storageId, j.target.bucket), j.target.path].filter(Boolean).join(' / ')
-                  : appName(apps, j.target.appId) + ' / ' + (j.target.label || space(j.target.storageId, j.target.bucket))}</span> · {phases()[j.phase]}{' '}
+                  : appName(apps, j.target.appId) + ' / ' + (j.target.label || j.target.space)}</span> · {phases()[j.phase]}{' '}
                 {j.progress && Math.floor(j.progress.percent) + '%'}
               </small>
               {j.progress && j.phase === 'UPLOADING' && (j.progress.percent >= 100 && j.task?.uploadId

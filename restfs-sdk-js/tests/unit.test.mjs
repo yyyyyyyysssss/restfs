@@ -1,10 +1,63 @@
 import test from 'node:test';
+import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
 import { RestFsClient } from '../dist/index.js';
 import { NodeRestFsClient } from '../dist/node.js';
 import { Http } from '../dist/http.js';
 
 const endpoint = 'https://example.invalid';
+
+test('only downloads follow redirects and a different origin never receives the app token', async t => {
+  async function listen(handler) {
+    const server = createServer(handler);
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => server.close());
+    return 'http://127.0.0.1:' + server.address().port;
+  }
+  let received;
+  const storage = await listen((req, res) => {
+    received = req.headers;
+    res.writeHead(206).end('bc');
+  });
+  const base = await listen((req, res) => {
+    if (req.headers.authorization !== 'Bearer app') return res.writeHead(401).end();
+    res.writeHead(302, {Location:storage + '/file?sig=a%2Bb'}).end();
+  });
+  const http = new Http(base, 0, 3000);
+  await assert.rejects(http.request('GET', '/metadata', async () => 'app'));
+  assert.equal(received, undefined);
+  const response = await http.request('GET', '/content', async () => 'app',
+    {raw:true, headers:{Range:'bytes=1-2'}});
+  assert.equal(await response.text(), 'bc');
+  assert.equal(received.authorization, undefined);
+  assert.equal(received.range, 'bytes=1-2');
+});
+
+test('same-origin manual download sends only Range to storage and forbids another hop', async t => {
+  const http = new Http(endpoint, 0, 3000);
+  let location = endpoint + '/bucket/video?sig=x%2By';
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push(options);
+    if (url.includes('/content?redirect=manual')) {
+      assert.equal(options.redirect, 'manual');
+      assert.equal(options.headers.Authorization, 'Bearer app');
+      return new Response(null, {status:204, headers:{Location:location}});
+    }
+    assert.equal(url, location);
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.credentials, 'omit');
+    assert.deepEqual(options.headers, {Range:'bytes=0-2'});
+    return new Response('abc');
+  });
+  const get = () => http.request('GET','/content', async () => 'app',
+    {raw:true, headers:{Range:'bytes=0-2', 'X-Test':'private'}});
+  assert.equal(await (await get()).text(), 'abc');
+  for (location of ['http://example.invalid/file','https://user:pass@example.invalid/file','file:///file']) {
+    await assert.rejects(get(), {code:'INVALID_REDIRECT'});
+  }
+  assert.equal(calls.length, 5);
+});
 
 test('pause stops pending parts but cannot block automatic merge', {timeout:3000}, async t => {
   const client = new RestFsClient({endpoint, appToken:()=>'token', parallelism:1, partSize:1});
@@ -15,7 +68,7 @@ test('pause stops pending parts but cannot block automatic merge', {timeout:3000
     uploadedParts:[], uploadedBytes:0, partSize:1, status:'PENDING'};
   t.mock.method(client.http,'request',async (method,path) => {
     if (path === '/upload-capabilities') return {maxFileSize:10,maxParts:10,maxPartSize:10,
-      defaultStorageId:'local',storages:[{storageId:'local',minPartSize:1}]};
+      defaultSpace:'default',spaces:[{space:'default',minPartSize:1}]};
     if (method === 'POST') return session;
     if (method === 'PUT') {
       if (++sent === 1) {
@@ -50,7 +103,7 @@ test('cancel after resume fences a pending write without waiting for its respons
   const calls = [];
   t.mock.method(client.http,'request',async (method,path) => {
     if (path === '/upload-capabilities') return {maxFileSize:10,maxParts:10,maxPartSize:10,
-      defaultStorageId:'local',storages:[{storageId:'local',minPartSize:1}]};
+      defaultSpace:'default',spaces:[{space:'default',minPartSize:1}]};
     calls.push(method);
     if (method === 'POST') return {uploadId,filename:'sample',totalSize:2,totalParts:2,
       uploadedParts:[],uploadedBytes:0,partSize:1,status:'PENDING'};
@@ -106,4 +159,34 @@ test('browser client refuses APP credential as an upload grant', async () => {
   await assert.rejects(new RestFsClient({endpoint}).upload(new File(['a'],'a'),{token:await app.app()}),
     {code:'UPLOAD_TOKEN_REQUIRED'});
   assert.ok(!JSON.stringify(app).includes('appSecret'));
+});
+
+test('logical grants, lookups and multipart uploads do not require physical coordinates', async t => {
+  const client = new NodeRestFsClient({endpoint,partSize:8,appId:'alpha',appSecret:Buffer.alloc(32,1).toString('base64url')});
+  const options = {subject:'alice',mode:'MULTIPART',maxSize:12};
+  for (const space of [undefined,'media']) {
+    const grant = client.createUploadGrant({...options,space});
+    const claims = JSON.parse(Buffer.from(grant.token.split('.')[1],'base64url'));
+    assert.equal(claims.space,space);
+    assert.ok(!('bucket' in claims || 'storageId' in claims));
+  }
+  assert.throws(() => client.createUploadGrant({...options,space:'media',storageId:'LOCAL',bucket:'restfs'}));
+  const calls = [];
+  t.mock.method(client.http,'request',async (method,path,token,options) => {
+    calls.push(path);
+    if (path === '/upload-capabilities?space=media')
+      return {maxFileSize:12,maxParts:10,maxPartSize:10,defaultSpace:'default',spaces:[{space:'media',minPartSize:3}]};
+    if (method === 'POST') {
+      const body = JSON.parse(JSON.stringify(options.body));
+      assert.equal(body.space,'media');
+      assert.ok(!('bucket' in body || 'storageId' in body));
+      if (path === '/files/check') return {found:false};
+      assert.equal(body.partSize,8);
+      return {uploadId:'a'.repeat(22),space:'media',partSize:8,totalParts:1,uploadedParts:[1],uploadedBytes:2,filename:'sample',totalSize:2,status:'COMPLETED',file:{id:'done'}};
+    }
+    throw Error(path);
+  });
+  await client.check('a'.repeat(64),2,'media');
+  assert.equal((await client.startUpload(new File(['ab'],'sample'),{mode:'MULTIPART',space:'media'}).result).id,'done');
+  assert.deepEqual(calls,['/files/check','/upload-capabilities?space=media','/uploads']);
 });

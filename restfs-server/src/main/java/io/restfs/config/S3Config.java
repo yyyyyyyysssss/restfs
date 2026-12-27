@@ -1,6 +1,7 @@
 package io.restfs.config;
 
 import lombok.Setter;
+import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import software.amazon.awssdk.auth.credentials.*;
 import software.amazon.awssdk.core.checksums.RequestChecksumCalculation;
 import software.amazon.awssdk.core.checksums.ResponseChecksumValidation;
@@ -48,12 +49,24 @@ public class S3Config {
             if (accessKey.isBlank() || secretKey.isBlank()) {
                 throw new IllegalArgumentException("Configure both S3_ACCESS_KEY and S3_SECRET_KEY");
             }
-            AwsCredentials credentials = sessionToken.isBlank()
-                    ? AwsBasicCredentials.create(accessKey, secretKey)
-                    : AwsSessionCredentials.create(accessKey, secretKey, sessionToken);
-            builder.credentialsProvider(StaticCredentialsProvider.create(credentials));
+            builder.credentialsProvider(credentials());
         }
         return builder.build();
+    }
+
+    private StaticCredentialsProvider credentials() {
+        AwsCredentials credentials = sessionToken.isBlank()
+                ? AwsBasicCredentials.create(accessKey, secretKey)
+                : AwsSessionCredentials.create(accessKey, secretKey, sessionToken);
+        return StaticCredentialsProvider.create(credentials);
+    }
+
+    public S3Presigner presigner(URI publicEndpoint) {
+        return S3Presigner.builder().region(Region.of(region)).credentialsProvider(credentials())
+                .endpointOverride(publicEndpoint)
+                .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(pathStyle)
+                        .checksumValidationEnabled(false).build())
+                .build();
     }
 
     static boolean localEndpoint(URI target) {

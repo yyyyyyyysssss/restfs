@@ -6,12 +6,12 @@
 
 **轻量、可自托管的多后端文件中心与直传网关**
 
-统一管理本地磁盘、MinIO / S3、SFTP 与 WebDAV，自带 Web 控制台与多端 SDK，<br/>
+统一管理本地磁盘、MinIO / S3、SMB、SFTP 与 WebDAV，自带 Web 控制台与多端 SDK，<br/>
 让你的业务系统 5 分钟拥有安全直传、分片断点续传、秒传去重与按需缩略图能力。
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Java](https://img.shields.io/badge/Java-21-orange.svg)](#技术栈与模块)
-[![Storage](https://img.shields.io/badge/Storage-Local%20%7C%20S3%20%7C%20SFTP%20%7C%20WebDAV-0ea5e9.svg)](#核心特性)
+[![Storage](https://img.shields.io/badge/Storage-Local%20%7C%20S3%20%7C%20SMB%20%7C%20SFTP%20%7C%20WebDAV-0ea5e9.svg)](#核心特性)
 [![Database](https://img.shields.io/badge/Database-SQLite%20%7C%20MySQL-10b981.svg)](#快速启动)
 
 [核心特性](#核心特性) · [界面预览](#界面预览) · [工作原理](#工作原理) · [快速启动](#快速启动) · [SDK 与接入](#sdk-与接入) · [部署指南](deploy/DEPLOY.md)
@@ -30,7 +30,10 @@
 
 | 能力 | 说明 |
 | --- | --- |
-| **多存储后端统一路由** | 内置本地磁盘存储，支持在控制台动态接入 **MinIO / S3 兼容存储、SFTP、WebDAV**，按应用粒度授权存储空间与目录浏览。 |
+| **多存储后端统一路由** | 内置本地磁盘存储，支持在控制台动态接入 **MinIO / S3 兼容存储、SMB、SFTP、WebDAV**，通过应用逻辑空间路由上传，按应用隔离托管目录。管理员可通过存储浏览器直接查看和操作物理文件。 |
+| **[WebDAV 服务端](docs/webdav-server.md)** | 应用可选择关闭、只读或读写。使用 AppId 和 AppSecret 连接 HTTPS 入口 `/dav/` 或 `/dav/{space}/`，直接访问绑定目录中的物理文件。读写模式允许覆盖和递归删除共享文件，独立于 SDK 权限。 |
+| **S3 直连下载** | 可按实例开启 302 预签名跳转，让客户端直接从对象存储下载原文件或播放视频。默认由 RestFS 代理。控制台可单独测试浏览器直连、跨域和 Range 读取。 |
+| **SMB 网络共享** | 支持 SMB 2/3 自动发现共享、多选接入和手动指定共享，支持按偏移读取和并发分片写入，分片直接写入 NAS 临时文件，完成后在共享内改名，读回校验各分片后登记。 |
 | **零中转安全直传** | `AppSecret` 仅留在业务后端；后端本地 HMAC 自签限时上传凭证（`UploadGrant`）与下载链接（`SignedLink`），客户端直连 RestFS 传输。 |
 | **大文件分片与断点续传** | 支持多线程分片上传、暂停/恢复、刷新页面后按断点续传，以及基于 **SHA-256** 的秒传去重与完整性校验。 |
 | **按需实时缩略图** | 上传一次原图即可按 `small` / `medium` / `large` 与目标格式动态生成缩略图，首次生成后自动缓存。 |
@@ -74,7 +77,7 @@ flowchart LR
     Client["客户端 (Web / App / Desktop)"]
     Backend["你的业务后端 (仅保管 AppSecret)"]
     RestFS["RestFS 服务 (校验签名 / 分片 / 缩略图)"]
-    Storage["存储后端 (Local / S3 / SFTP / WebDAV)"]
+    Storage["存储后端 (Local / S3 / SMB / SFTP / WebDAV)"]
 
     Client -- "1. 申请上传/下载授权" --> Backend
     Backend -- "2. 本地自签 Grant / SignedLink" --> Client
@@ -85,6 +88,8 @@ flowchart LR
 ---
 
 ## 快速启动
+
+> 当前存储架构使用新的 `app_space` 表。本地文件存入所选目录下的 `app-<appId>/`，远程存储使用 `.restfs/app-<appId>/`。请使用新数据库和独立存储目录，启动时不会迁移旧数据。
 
 默认以 **SQLite 单机模式** 一键启动（自动建表、初始化本地存储与登录令牌）：
 
@@ -107,6 +112,12 @@ docker compose up -d --build
 ---
 
 ## SDK 与接入
+
+在控制台「应用 → 默认存储」中选择实例及目录或桶，上传时即可省略 `space`。需要分流时，在「多存储分流」添加 SDK 标识和目标。标识不参与目录路径。可在控制台将 `media` 从本地切换到 NAS，原文件仍按文件 ID 从原位置读取。已创建的分片任务也保留原位置。
+
+- JavaScript 可调用 `client.upload(file, {space: 'media'})`。
+- Kotlin 可传 `UploadOptions(space = "media")`。
+- 业务后端签发上传凭证时可只指定 `space`，也可以使用应用默认值。详见[应用逻辑空间](docs/development.md#应用逻辑空间)。
 
 提供官方 TypeScript / JavaScript 与 Kotlin Multiplatform（兼容纯 Java、Android、iOS）SDK：
 

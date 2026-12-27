@@ -1,22 +1,27 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Alert, App, Button, Dropdown, Empty, Select, Spin, type MenuProps } from 'antd'
 import { ArrowUp, AudioLines, ChevronRight, Download, FileText, Folder, HardDrive, Play, RefreshCw, Trash2, Upload, FolderPlus, FolderUp, Ellipsis, Pencil, Info, LayoutGrid, Columns3, List, ArrowDownUp, Check } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
-import { api, bytes, cache, invalidate, tr, useApi, useDeletion, spaceName, type Instance, type Application, type Config } from './api'
+import { api, errorDetail, appLabel, bytes, cache, invalidate, tr, useApi, useDeletion, spaceName, type Instance, type Application, type Config } from './api'
 import { SidePanel, Group, FileSummary, Properties } from './SidePanel'
 import { DetailButton, isMedia, MediaViewer } from './MediaViewer'
 
-type Entry = { name: string; filename: string; directory: boolean; size: number; contentType: string; fileId?: string; reserved: boolean; modifiedAt?: number }
+type Entry = { name: string; filename: string; directory: boolean; size: number; contentType: string; modifiedAt?: number }
 type Props = { config: Config; apps: Application[]; upload: (folder?: string, directory?: boolean) => void }
 
 function Cover({ item, url }: { item: Entry; url: string }) {
   const ref = useRef<HTMLDivElement>(null)
   const [visible, show] = useState(false)
+  const [loaded, setLoaded] = useState(false)
   const [failed, fail] = useState(false)
   const video = /^video\//i.test(item.contentType)
   const image = /^image\//i.test(item.contentType) && isMedia(item.contentType)
   const Icon = video ? Play : /^audio\//i.test(item.contentType) ? AudioLines : FileText
+  useEffect(() => {
+    setLoaded(false)
+    fail(false)
+  }, [url])
   useEffect(() => {
     if (!video && !image) return
     const observer = new IntersectionObserver(entries => {
@@ -26,14 +31,14 @@ function Cover({ item, url }: { item: Entry; url: string }) {
     return () => observer.disconnect()
   }, [video, image])
   return <div ref={ref} className={'object-cover' + (video ? ' film' : '')}>
-    {visible && image && !failed && <img src={url} alt="" decoding="async" onError={() => fail(true)} />}
+    {visible && image && !failed && <img className={loaded ? 'loaded' : undefined} src={url} alt="" decoding="async" onLoad={() => setLoaded(true)} onError={() => fail(true)} />}
     {visible && video && !failed && <video src={url} muted playsInline preload="metadata" onError={() => fail(true)} />}
     {(!image || failed) && <span><Icon size={30} strokeWidth={1.7}/></span>}
   </div>
 }
 
 export function directory(config: Config, query: URLSearchParams) {
-  const id = query.get('storageId') || config.defaultStorageId
+  const id = query.get('storageId') || config.defaultStorageId || config.storageIds[0] || ''
   const buckets = config.instanceBuckets[id] || []
   const bucket = query.get('bucket') || buckets[0]
   const path = query.get('path') || ''
@@ -47,6 +52,10 @@ export function Explorer({ config, apps, upload }: Props) {
   const { id, buckets, bucket, path, active } = directory(config, query)
   const instance = instances?.find(row => row.storageId === id)
   const space = spaceName(instance, bucket)
+  const trail = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (trail.current) trail.current.scrollLeft = trail.current.scrollWidth
+  }, [id, bucket, path])
   const segments = path ? path.split('/') : []
   const go = (storageId: string, bucketName: string, folder = '') =>
     navigate({ storageId, bucket: bucketName, path: folder })
@@ -67,7 +76,7 @@ export function Explorer({ config, apps, upload }: Props) {
       <div className="line explorer-path">
         <Button aria-label={tr('上级目录','Up')} icon={<ArrowUp size={17}/>} disabled={!path}
           onClick={() => go(id, bucket, segments.slice(0,-1).join('/'))}/>
-        <div className="line trail">
+        <div ref={trail} className="line trail">
           {[space, ...segments].map((name, i) => <span key={i}>
             {i > 0 && <ChevronRight size={15}/>}
             <button aria-current={i === segments.length ? 'page' : undefined}
@@ -98,6 +107,7 @@ function Directory({ id, bucket, space, path, apps, enter, upload }: {
   const forceRefresh = useRef(false)
   const { data, isFetching, error, refetch } = useQuery({
     queryKey: [base, listing],
+    staleTime: 0,
     queryFn: () => {
       const refresh = forceRefresh.current
       forceRefresh.current = false
@@ -134,8 +144,8 @@ function Directory({ id, bucket, space, path, apps, enter, upload }: {
   const saving = useRef(false)
   const composing = useRef(false)
   const supports = (action:string) => data?.actions.includes(action)
-  const canRename = (item:Entry) => supports('RENAME') && !item.reserved
-  const canDelete = (item:Entry) => item.directory ? supports('RMDIR') : !!item.fileId || !item.reserved
+  const canRename = supports('RENAME')
+  const canDelete = (item:Entry) => !item.directory || supports('RMDIR')
   const targets = apps.filter(a => a.status === 'ACTIVE' && a.locations.some(l => l.storageId === id && l.bucket === bucket) && ['UPLOAD','READ'].every(p => a.permissions.includes(p)))
   const target = targets.find(a => a.appId === appId) || targets[0]
   const full = (item: Entry) => path ? path + '/' + item.name : item.name
@@ -155,17 +165,15 @@ function Directory({ id, bucket, space, path, apps, enter, upload }: {
       content: <div style={{ overflowWrap:'anywhere' }}>
         <b>{item.filename}</b>
         <p>{id} · {space} · {full(item)}</p>
-        {item.fileId
-          ? tr('将删除存储原件、缩略图及文件记录，无法撤销。','The original, thumbnails and file record will be permanently deleted.')
-          : tr('将永久删除存储中的原件。若已引用，请先在文件页解除引用。','The original will be permanently deleted. Remove any references in Files first.')}
+        {tr('将永久删除存储中的原件。文件记录会保留，依赖此文件的应用可能无法再读取它。','This permanently deletes the physical file. File records remain, and apps may lose access to the file.')}
       </div>,
       okText: tr('永久删除','Delete permanently'), okButtonProps: { danger:true },
       cancelText: tr('取消','Cancel'),
       onOk: () => {
         details(undefined)
-        const key = item.fileId || JSON.stringify([id, bucket, full(item)])
+        const key = JSON.stringify([id, bucket, full(item)])
         startDeletion([key], async () => {
-          await api(item.fileId ? 'files/' + item.fileId : base + '?' + query, undefined, 'DELETE')
+          await api(base + '?' + query, undefined, 'DELETE')
           if (data?.items.length === 1 && !data.next && history.length)
             pages(current => current === history ? history.slice(0,-1) : current)
           message.success(tr('文件已删除','File deleted'))
@@ -175,7 +183,7 @@ function Directory({ id, bucket, space, path, apps, enter, upload }: {
   }
   function link(item: Entry) {
     modal.confirm({
-      title: tr('引用导入到 ', 'Reference in ') + target.appName,
+      title: tr('引用导入到 ', 'Reference in ') + appLabel(target),
       content: tr('文件保留在原位置，外部修改会影响读取。解除引用不会删除原件。', 'The original stays in place. External changes affect reads. Removing this reference keeps the original.'),
       onOk: async () => {
         try {
@@ -183,7 +191,7 @@ function Directory({ id, bucket, space, path, apps, enter, upload }: {
           message.success(tr('已导入', 'Imported'))
           invalidate('files', 'overview')
           details(undefined)
-        } catch (e) { message.error((e as Error).message) }
+        } catch (e) { message.error(errorDetail(e)) }
       },
     })
   }
@@ -295,7 +303,7 @@ function Directory({ id, bucket, space, path, apps, enter, upload }: {
         {key:'download',label:tr('下载','Download'),icon:<Download size={16}/>,onClick:()=>download(item)},
         {key:'info',label:tr('详情','Details'),icon:<Info size={16}/>,onClick:()=>details(item)}]),
       {type:'divider'},
-      {key:'rename',label:tr('重命名','Rename'),icon:<Pencil size={16}/>,disabled:!canRename(item),onClick:()=>begin(item)},
+      {key:'rename',label:tr('重命名','Rename'),icon:<Pencil size={16}/>,disabled:!canRename,onClick:()=>begin(item)},
       ...(canDelete(item) ? [{key:'delete',danger:true,label:item.directory?tr('删除空文件夹','Delete empty folder'):tr('删除','Delete'),
         icon:<Trash2 size={16}/>,onClick:()=>discard(item)}] : [])
     ]
@@ -304,7 +312,7 @@ function Directory({ id, bucket, space, path, apps, enter, upload }: {
     return <div className="entry-shell" key={String(folder)+item.name} onContextMenu={e=>e.stopPropagation()}>
       <Dropdown trigger={['contextMenu']} menu={{items:menu}}>
         <article className={'object-card'+(folder?' directory-card':'')} onKeyDown={e=>{
-          if (e.key==='F2' && canRename(item)) {e.preventDefault();begin(item)}
+          if (e.key==='F2' && canRename) {e.preventDefault();begin(item)}
           if (e.key==='Delete' && canDelete(item)) {e.preventDefault();discard(item)}
         }}>
           {editor?.item === item || (editor?.item && full(editor.item) === full(item)) ?
@@ -337,29 +345,30 @@ function Directory({ id, bucket, space, path, apps, enter, upload }: {
       <Button type="primary" icon={<Upload size={16}/>} onClick={()=>upload()}>{tr('上传到此处','Upload here')}</Button>
       <Button type="text" aria-label={tr('刷新','Refresh')} loading={isFetching} icon={<RefreshCw size={16}/>} onClick={refreshDirectory}/>
     </div>
-    <Dropdown trigger={['contextMenu']} menu={{items:blank}}>
-      <div className="directory-space">
-        {error ? <Alert type="error" message={error.message}/> : !data ? <Spin/> : <>
-          <div className={'object-wall view-'+prefs.view}>
-            {editor && !editor.item && <div className="object-card edit-row"><Folder fill="currentColor"/>{field}</div>}
-            {items.map(card)}
-          </div>
-          {!items.length && !editor && <Empty description={tr('此目录没有可显示的内容','No items to display')} />}
-        </>}
-      </div>
-    </Dropdown>
-    {data && <>
-      {(history.length > 0 || data.next) && <div className="line section">
-        <Button disabled={!history.length} onClick={() => pages(history.slice(0,-1))}>{tr('上一页','Previous')}</Button>
-        <Button disabled={!data.next} onClick={() => data.next && pages([...history,data.next])}>{tr('下一页','Next')}</Button>
-      </div>}
-    </>}
+    <div className="directory-scroll" key={listing} role="region" aria-label={tr('目录内容','Directory contents')} tabIndex={0}>
+      <Dropdown trigger={['contextMenu']} menu={{items:blank}}>
+        <div className="directory-space">
+          {error ? <Alert type="error" message={errorDetail(error)}/> : !data ? <Spin/> : <>
+            <div className={'object-wall view-'+prefs.view}>
+              {editor && !editor.item && <div className="object-card edit-row"><Folder fill="currentColor"/>{field}</div>}
+              {items.map(card)}
+            </div>
+            {!items.length && !editor && <Empty description={tr('此目录没有可显示的内容','No items to display')} />}
+          </>}
+        </div>
+      </Dropdown>
+      {data && <>
+        {(history.length > 0 || data.next) && <div className="line section">
+          <Button disabled={!history.length} onClick={() => pages(history.slice(0,-1))}>{tr('上一页','Previous')}</Button>
+          <Button disabled={!data.next} onClick={() => data.next && pages([...history,data.next])}>{tr('下一页','Next')}</Button>
+        </div>}
+      </>}
+    </div>
     {media && <MediaViewer items={files.filter(i => isMedia(i.contentType))} selected={media}
       describe={i => ({ filename:i.filename, type:i.contentType, url:url(i) })} {...{select,details,download}}/>}
     <SidePanel icon={FileText} title={tr('文件详情','File details')} open={!!detail} onClose={() => details(undefined)} destroyOnHidden
       footer={detail && <>
-        {(detail.fileId || !detail.reserved) &&
-          <Button danger type="text" icon={<Trash2 size={16}/>} onClick={() => remove(detail)}>{tr('删除','Delete')}</Button>}
+        <Button danger type="text" icon={<Trash2 size={16}/>} onClick={() => remove(detail)}>{tr('删除','Delete')}</Button>
         <span className="grow"/>
         {isMedia(detail.contentType) && <Button icon={<Play size={15}/>} onClick={() => { select(detail); details(undefined) }}>{tr('预览','Preview')}</Button>}
         {['application/pdf','text/plain'].includes(detail.contentType) && <Button href={url(detail)} target="_blank">{tr('预览','Preview')}</Button>}
@@ -371,17 +380,16 @@ function Directory({ id, bucket, space, path, apps, enter, upload }: {
           <Properties rows={{[tr('存储实例','Storage')]:id, [tr('空间','Space')]:space}}/>
           <Properties technical rows={{
             [tr('实际路径','Path')]:full(detail),
-            ...(detail.fileId ? {'File ID':detail.fileId} : {}),
           }}/>
         </Group>
-        {!detail.fileId && !detail.reserved && <Group title={tr('引用导入','Import by reference')}>
+        <Group title={tr('引用导入','Import by reference')}>
           <div className="line">
             <Select className="grow" value={target?.appId} onChange={selectApp}
               placeholder={tr('暂无可导入的应用','No eligible app')}
-              options={targets.map(a => ({ value:a.appId, label:a.appName }))}/>
+              options={targets.map(a => ({ value:a.appId, label:appLabel(a) }))}/>
             <Button disabled={!target} onClick={() => link(detail)}>{tr('导入','Import')}</Button>
           </div>
-        </Group>}
+        </Group>
       </>}
     </SidePanel>
   </>

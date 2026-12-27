@@ -1,12 +1,11 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { RestFsClient } from './index.js';
-import type { ClientOptions, Mode, StorageId, UploadGrant } from './types.js';
+import type { ClientOptions, Mode, UploadGrant } from './types.js';
 import { id } from './http.js';
 
 export interface GrantOptions {
   subject: string;
-  bucket: string;
-  storageId: StorageId;
+  space?: string;
   mode: Mode;
   maxSize: number;
   expiresIn?: number;
@@ -43,13 +42,14 @@ export class NodeRestFsClient extends RestFsClient {
   }
 
   createUploadGrant(input: GrantOptions): UploadGrant {
-    const {subject,bucket,storageId,mode,maxSize,uploadId,contentType} = input;
-    if (!subject || subject.length > 128 || !Number.isSafeInteger(maxSize) || maxSize < 1 ||
+    const {subject,space = this.options.defaultSpace,mode,maxSize,uploadId,contentType} = input;
+    if ((space !== undefined && (!/^[a-z][a-z0-9_-]{0,63}$/.test(space)))
+        || 'bucket' in input || 'storageId' in input || !subject || subject.length > 128 || !Number.isSafeInteger(maxSize) || maxSize < 1 ||
         (uploadId && (!input.grantId || mode !== 'MULTIPART'))) throw Error('Invalid upload scope');
     const grantId = input.grantId ?? randomUUID();
     const seconds = input.expiresIn ?? 1800;
-    const token = this.#sign('UPLOAD',seconds,{sub:subject,jti:grantId,mode,bucket,storageId,maxSize,uploadId,contentType});
-    return {token,grantId,endpoint:this.endpoint,bucket,storageId,mode,maxSize,uploadId,
+    const token = this.#sign('UPLOAD',seconds,{sub:subject,jti:grantId,mode,space,maxSize,uploadId,contentType});
+    return {token,grantId,endpoint:this.endpoint,space,mode,maxSize,uploadId,
       expiresAt:new Date(Math.floor(Date.now()/1000)*1000+seconds*1000).toISOString()};
   }
 

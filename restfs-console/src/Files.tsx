@@ -43,6 +43,7 @@ import {
 import dayjs from 'dayjs'
 import {
   api,
+  errorDetail,
   appName,
   bytes,
   download,
@@ -65,8 +66,22 @@ function date(s: string) {
 }
 function Thumb({ file: f }: { file: Item }) {
   const [broken, setBroken] = useState(false)
+  const [loaded, setLoaded] = useState(false)
+  useEffect(() => {
+    setBroken(false)
+    setLoaded(false)
+  }, [f.thumbnail])
   if (f.thumbnail && !broken)
-    return <img className="thumb" alt="" src={f.thumbnail} loading="lazy" onError={() => setBroken(true)} />
+    return (
+      <img
+        className={'thumb' + (loaded ? ' loaded' : '')}
+        alt=""
+        src={f.thumbnail}
+        loading="lazy"
+        onLoad={() => setLoaded(true)}
+        onError={() => setBroken(true)}
+      />
+    )
   const type = f.content_type.toLowerCase()
   const [Icon, color] = type.startsWith('image/')
     ? [Image, '#2688f5']
@@ -161,7 +176,7 @@ export function Files({ apps, config, upload }: { apps: Application[]; config: C
     navigate('/', {replace:true,state:null})
     void api<Item>('files/' + route.state.fileId).then(file => {
       if (file.app_id === prefs.getState().app) setDetail(file)
-    }).catch(e => message.error(e.message))
+    }).catch(e => message.error(errorDetail(e)))
   }, [route.key])
   const [ttl, setTtl] = useState(1800),
     [size, setSize] = useState(''),
@@ -235,7 +250,7 @@ export function Files({ apps, config, upload }: { apps: Application[]; config: C
     setFormat('')
     setAttach(false)
   }
-  const save = (f: Item) => download(f).catch((e) => message.error(e.message))
+  const save = (f: Item) => download(f).catch((e) => message.error(errorDetail(e)))
   function menu(f: Item) {
     return (
       <Dropdown
@@ -358,10 +373,12 @@ export function Files({ apps, config, upload }: { apps: Application[]; config: C
             onClick={() => refetch()}
           />
           <Segmented
+            className="file-view-switch"
+            aria-label={tr('文件视图', 'File view')}
             value={view}
             options={[
-              { value: 'grid', icon: <LayoutGrid size={16} /> },
-              { value: 'list', icon: <List size={17} /> },
+              { value: 'grid', title: tr('网格视图','Grid view'), icon: <LayoutGrid aria-label={tr('网格视图','Grid view')} size={17} /> },
+              { value: 'list', title: tr('列表视图','List view'), icon: <List aria-label={tr('列表视图','List view')} size={17} /> },
             ]}
             onChange={(v) => {
               setView(v)
@@ -428,7 +445,7 @@ export function Files({ apps, config, upload }: { apps: Application[]; config: C
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
               description={
-                error?.message ||
+                (error && errorDetail(error)) ||
                 (q || kind || Object.values(params).some(Boolean)
                   ? tr('没有匹配的文件', 'No matches')
                   : tr('这里还没有文件', 'No files yet'))
@@ -547,7 +564,8 @@ export function Files({ apps, config, upload }: { apps: Application[]; config: C
           <Group title={tr('基本信息','Overview')}>
             <Properties rows={{
               [tr('所属应用','App')]: appName(apps, detail.app_id),
-              [tr('存储空间','Storage space')]: space(detail.storage_id, detail.bucket),
+              [tr('上传分流','Upload route')]: detail.space_code === 'default' ? tr('默认存储','Default storage') : detail.space_code ?? '—',
+              [tr('实际存储','Stored in')]: space(detail.storage_id, detail.bucket),
               [tr('上传人','Subject')]: detail.subject || '—',
               [tr('上传时间','Uploaded')]: date(detail.created_at),
               [tr('可见性','Visibility')]: detail.visibility === 'PUBLIC' ? tr('公开','Public') : tr('私有','Private'),
@@ -634,7 +652,7 @@ export function Files({ apps, config, upload }: { apps: Application[]; config: C
                 })
                 setLink(location.origin + res.url)
               } catch (e) {
-                message.error((e as Error).message)
+                message.error(errorDetail(e))
               }
             }}
           >

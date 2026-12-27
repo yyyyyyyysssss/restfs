@@ -26,6 +26,13 @@ public final class AppSecrets {
         return ENCODER.encodeToString(random(32));
     }
 
+    static String generateDavPassword() {
+        String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        var password = new StringBuilder(24);
+        for (int i = 0; i < 24; i++) password.append(alphabet.charAt(RANDOM.nextInt(alphabet.length())));
+        return password.toString();
+    }
+
     static byte[] key(String encoded) {
         if (encoded == null || !encoded.matches("[A-Za-z0-9_-]{43}"))
             throw new IllegalArgumentException("Expected a 32-byte Base64URL key. Check RESTFS_MASTER_KEY");
@@ -85,7 +92,7 @@ public final class AppSecrets {
         System.out.println("AppSecret (store securely): " + secret);
         System.out.printf("INSERT INTO app (app_id,app_name,secret_ciphertext,permissions,max_size) "
                 + "VALUES ('%s','%s','%s','UPLOAD,READ,GRANT,SIGN,CHECK',10737418240);%n", args[0], args[0], encrypted);
-        System.out.printf("INSERT INTO app_storage (app_id,storage_id,bucket_name,display_name,sort_order) "
-                + "VALUES ('%s','%s','%s','%s / %s',0);%n",args[0],args[2],args[1],args[2],args[1]);
+        System.out.printf("INSERT INTO app_space (app_id,storage_id,bucket_name,space_code) "
+                + "VALUES ('%s','%s','%s','default');%n",args[0],args[2],args[1]);
     }
 }

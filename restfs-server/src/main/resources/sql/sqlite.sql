@@ -18,21 +18,26 @@ CREATE TABLE IF NOT EXISTS app (
     permissions TEXT NOT NULL,
     default_visibility TEXT NOT NULL DEFAULT 'PRIVATE',
     max_size INTEGER NOT NULL,
+    webdav_mode TEXT NOT NULL DEFAULT 'OFF',
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f','now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f','now'))
 );
 
--- Position 0 is the workspace default. Each row authorizes exactly one destination.
-CREATE TABLE IF NOT EXISTS app_storage (
+-- Each application has a default route and optional named routes.
+CREATE TABLE IF NOT EXISTS app_space (
     app_id TEXT NOT NULL,
     storage_id TEXT NOT NULL,
     bucket_name TEXT NOT NULL,
-    display_name TEXT NOT NULL,
-    sort_order INTEGER NOT NULL,
-    PRIMARY KEY (app_id, storage_id, bucket_name),
-    UNIQUE (app_id, sort_order)
+    space_code VARCHAR(64) NOT NULL DEFAULT 'default',
+    PRIMARY KEY (app_id, space_code)
 );
-CREATE INDEX IF NOT EXISTS idx_app_storage_instance ON app_storage (storage_id);
+CREATE INDEX IF NOT EXISTS idx_app_space_instance ON app_space (storage_id);
+
+CREATE TABLE IF NOT EXISTS app_webdav_password (
+    app_id TEXT PRIMARY KEY NOT NULL,
+    password_hash TEXT NULL,
+    FOREIGN KEY (app_id) REFERENCES app(app_id) ON DELETE CASCADE
+);
 
 CREATE TABLE IF NOT EXISTS upload_grant (
     grant_key TEXT NOT NULL PRIMARY KEY,
@@ -41,6 +46,7 @@ CREATE TABLE IF NOT EXISTS upload_grant (
 CREATE INDEX IF NOT EXISTS idx_grant_expiry ON upload_grant (expires_at);
 
 CREATE TABLE IF NOT EXISTS file_object (
+    space_code VARCHAR(64),
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     app_id TEXT NOT NULL,
     subject TEXT,
@@ -71,6 +77,7 @@ CREATE INDEX IF NOT EXISTS idx_checksum_due ON file_object (status, checksum_due
 CREATE INDEX IF NOT EXISTS idx_delete ON file_object (status, updated_at);
 
 CREATE TABLE IF NOT EXISTS upload_session (
+    space_code VARCHAR(64) NOT NULL,
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     app_id TEXT NOT NULL,
     subject TEXT,

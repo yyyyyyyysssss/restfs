@@ -1,5 +1,6 @@
 package io.restfs.auth;
 
+import io.restfs.support.RequestLog;
 import io.restfs.api.ApiException;
 import io.restfs.api.ErrorCode;
 import jakarta.servlet.FilterChain;
@@ -46,15 +47,25 @@ public class AppAuthFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
         res.setHeader("Referrer-Policy", "no-referrer");
         res.setHeader("X-Content-Type-Options", "nosniff");
+        var mapping = req.getHttpServletMapping();
+        if (mapping != null && WebDavServlet.NAME.equals(mapping.getServletName())) {
+            chain.doFilter(req, res);
+            return;
+        }
         if (req.getRequestURI().startsWith(req.getContextPath() + "/api/v1/admin/"))
             res.setHeader("Cache-Control", "no-store");
         try {
-            bind(authorize(req));
+            var access = authorize(req);
+            bind(access);
+            if (access != ADMIN && access != GUEST) RequestLog.application(access.appId());
         } catch (org.springframework.dao.DataAccessException ex) {
+            RequestLog.reason("database_unavailable");
+            RequestLog.failure(ex);
             res.sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
             return;
         } catch (ApiException ex) {
             var code = ex.getCode();
+            RequestLog.reason(code.name());
             if (code == ErrorCode.UNAUTHENTICATED) res.setHeader("WWW-Authenticate", "Bearer");
             res.setStatus(code.status().value());
             res.setContentType("application/json");
@@ -78,14 +89,17 @@ public class AppAuthFilter extends OncePerRequestFilter {
         if (get && (path.equals("/console") || path.startsWith("/console/"))) return GUEST;
         if (method.equals("POST") && path.equals(ConsoleSessions.LOGIN)) return GUEST;
         if (path.startsWith("/api/v1/admin/") && req.getHeader("Authorization") == null) {
+            RequestLog.auth("session");
             sessions.authorize(req, get);
             return ADMIN;
         }
         if (get && path.startsWith("/api/v1/signed/")) {
+            RequestLog.auth("signed");
             try {
                 var token = verifier.verify(path.substring("/api/v1/signed/".length()));
                 if (token.type() != Type.DOWNLOAD) throw invalid();
-                token.access().download(token.claims().getSubject(), token.claims().getStringClaim("scope"));
+                token.access().download(token.claims().getSubject(), token.claims().getStringClaim("scope"),
+                        token.claims().getExpirationTime().toInstant());
                 return token.access();
             } catch (ApiException | java.text.ParseException ex) {
                 throw new ApiException(ErrorCode.INVALID_SIGNATURE, "Invalid or expired URL");

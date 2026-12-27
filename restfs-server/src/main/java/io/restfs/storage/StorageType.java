@@ -6,6 +6,7 @@ import java.util.Locale;
 public enum StorageType {
     LOCAL(MultipartStrategy.FILESYSTEM),
     S3(MultipartStrategy.NATIVE),
+    SMB(MultipartStrategy.POSITIONAL),
     SFTP(MultipartStrategy.FILESYSTEM),
     WEBDAV(MultipartStrategy.FILESYSTEM);
 

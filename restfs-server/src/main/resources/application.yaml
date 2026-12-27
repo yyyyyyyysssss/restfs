@@ -49,9 +49,30 @@ management:
         restfs.upload.merge: true
         restfs.thumbnail.generate: true
 
+logging:
+  pattern:
+    level: "%5p %X{rid:-} %X{jobRunId:-}"
+  logback:
+    rollingpolicy:
+      max-file-size: ${RESTFS_LOG_MAX_SIZE:50MB}
+      max-history: ${RESTFS_LOG_MAX_HISTORY:7}
+      total-size-cap: ${RESTFS_LOG_TOTAL_CAP:1GB}
+
 restfs:
+  logging:
+    queue-size: ${RESTFS_LOG_QUEUE_SIZE:4096}
+    access:
+      enabled: ${RESTFS_LOG_ACCESS:true}
+      sample-rate: ${RESTFS_LOG_SAMPLE_RATE:1}
+      denials-per-minute: ${RESTFS_LOG_DENIALS_PER_MINUTE:10}
+    storage:
+      slow-threshold: ${RESTFS_LOG_SLOW_THRESHOLD:1s}
+    file:
+      enabled: ${RESTFS_LOG_FILE_ENABLED:false}
+      directory: ${RESTFS_LOG_DIRECTORY:./logs}
   stream-timeout: ${RESTFS_STREAM_TIMEOUT:2h}
   storage:
+    refresh-interval: ${RESTFS_STORAGE_REFRESH_INTERVAL:30s}
     master-key: ${RESTFS_STORAGE_MASTER_KEY:${restfs.auth.master-key}}
     allowed-hosts: ${RESTFS_STORAGE_ALLOWED_HOSTS:}
   metrics-token: ${RESTFS_METRICS_TOKEN:}
@@ -61,6 +82,7 @@ restfs:
     enabled: ${RESTFS_CORS_ENABLED:false}
     allowed-origins: ${RESTFS_CORS_ORIGINS:}
   auth:
+    app-cache-ttl: ${RESTFS_APP_CACHE_TTL:30s}
     admin-token: ${RESTFS_ADMIN_TOKEN:}
     master-key: ${RESTFS_MASTER_KEY:}
   upload:

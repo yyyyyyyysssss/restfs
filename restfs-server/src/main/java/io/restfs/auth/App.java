@@ -21,4 +21,5 @@ public class App {
     private FileVisibility defaultVisibility;
     private Long maxSize;
     private AppRegistry.Status status;
+    private AppRegistry.WebdavMode webdavMode;
 }

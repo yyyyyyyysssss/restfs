@@ -39,10 +39,10 @@ class StagedStorageTests {
     @Test void sharedDirectoryAndInterruptedMerge(@TempDir Path root) throws IOException {
         try (var a = new Target(root); var b = new Target(root)) {
             var id = a.initiate(key, "video/mp4");
-            var tail = b.writePart(key, id, 2, () -> new ByteArrayInputStream("de".getBytes(UTF_8)), 2);
-            var head = a.writePart(key, id, 1, () -> new ByteArrayInputStream("abc".getBytes(UTF_8)), 3);
+            var tail = b.writePart(key, id, 2, 3, () -> new ByteArrayInputStream("de".getBytes(UTF_8)), 2);
+            var head = a.writePart(key, id, 1, 0, () -> new ByteArrayInputStream("abc".getBytes(UTF_8)), 3);
             // A stale writer finishing late cannot replace the committed receipt.
-            b.writePart(key, id, 1, () -> new ByteArrayInputStream("xxx".getBytes(UTF_8)), 3);
+            b.writePart(key, id, 1, 0, () -> new ByteArrayInputStream("xxx".getBytes(UTF_8)), 3);
             var parts = List.of(new StorageProvider.Part(1, head, 3), new StorageProvider.Part(2, tail, 2));
             var managed = new ManagedStorage(b);
             assertThrows(StorageException.class, () -> managed.complete(key, id, parts, "video/mp4"));
@@ -56,7 +56,7 @@ class StagedStorageTests {
     @Test void cancelWithoutRemoteConnection(@TempDir Path root) throws IOException {
         try (var target = new Target(root)) {
             var id = target.initiate(key, "video/mp4");
-            target.writePart(key, id, 1, () -> new ByteArrayInputStream(new byte[4]), 4);
+            target.writePart(key, id, 1, 0, () -> new ByteArrayInputStream(new byte[4]), 4);
             target.abort(key, id);
             target.abort(key, id);
             assertEquals(0, target.attempts);

@@ -12,11 +12,19 @@ const { RestFsClient } = await import(pathToFileURL(resolve(dist,'index.js')));
 
 export async function run({base, credentials, dir, origin}) {
   const app = new NodeRestFsClient({endpoint:base,...credentials,parallelism:3,partSize:524288,
-    multipartThreshold:1048576,defaultStorageId:'LOCAL',defaultBucket:'restfs'});
+    multipartThreshold:1048576,defaultSpace:'media'});
+  const implicit = new NodeRestFsClient({endpoint:base,...credentials});
+  const basic = await implicit.upload(new File(['default'],'default.txt'));
+  assert.equal(basic.space,'default');
+  await implicit.delete(basic.id);
+  const routes = await app.storages();
+  assert.deepEqual(routes.spaces,['default','media']);
+  assert.equal(routes.defaultSpace,'default');
   const token = readFileSync(dir+'/grant','utf8');
   unlinkSync(dir+'/grant');
   const direct = new RestFsClient({endpoint:base});
   const small = await direct.upload(new File(['hello'],'cross.txt'),{token});
+  assert.equal(small.space,'media');
   assert.equal(await (await fetch(app.signedUrl(small.id,90))).text(),'hello');
   assert.equal(await (await app.download(small.id,'bytes=1-2')).text(),'el');
   await app.delete(small.id);
@@ -24,6 +32,7 @@ export async function run({base, credentials, dir, origin}) {
   const source = new File([bytes],'Node.bin');
   const start = performance.now();
   const file = await app.upload(source,{deduplicate:true});
+  assert.equal(file.space,'media');
   console.log('Node multipart 12 MiB + 1 (25 parts, SHA-256)', Math.round(performance.now()-start),'ms');
   assert.deepEqual(Buffer.from(await (await app.download(file.id)).arrayBuffer()),bytes);
   assert.equal((await app.upload(source,{deduplicate:true})).id,file.id);
@@ -55,7 +64,7 @@ export async function run({base, credentials, dir, origin}) {
     const grants = [];
     await page.exposeFunction('issue', req => {
       grants.push(req);
-      return app.createUploadGrant({mode:req.mode,subject:'user1',bucket:'restfs',storageId:'LOCAL',
+      return app.createUploadGrant({mode:req.mode,subject:'user1',space:'media',
         maxSize:20000000,uploadId:req.uploadId,grantId:req.grantId});
     });
     const load = async () => {

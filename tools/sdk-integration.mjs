@@ -29,7 +29,7 @@ function classpath(module, jar) {
 }
 const server = spawn(java, ['-Djava.io.tmpdir='+resolve(dir),classpath('restfs-server','restfs-server/target/classes'),
   'io.restfs.RestFsApplication','--spring.profiles.active=test','--server.address=127.0.0.1',
-  '--server.port='+new URL(base).port,'--file.access-url='+base,'--file.bucket=restfs',
+  '--server.port='+new URL(base).port,'--file.access-url='+base,'--file.bucket=restfs','--file.buckets=atlas',
   '--spring.datasource.url=jdbc:h2:mem:sdk;MODE=MySQL;DATABASE_TO_LOWER=TRUE',
   '--restfs.cors.enabled=true','--restfs.cors.allowed-origins='+origin,'--file.root='+dir+'/objects',
   '--logging.level.root=WARN'], {env:{...process.env,RESTFS_MASTER_KEY:token(),RESTFS_ADMIN_TOKEN:admin},
@@ -42,7 +42,10 @@ try {
   }
   const response = await fetch(base+'/api/v1/admin/apps',{method:'POST',headers:{
     authorization:'Bearer '+admin,'content-type':'application/json'},
-    body:JSON.stringify({appName:'Integration',permissions:['READ','UPLOAD','CHECK','GRANT','DELETE','SIGN','PUBLIC']})});
+    body:JSON.stringify({appName:'Integration',locations:[
+      {space:'default',storageId:'LOCAL',bucket:'restfs'},
+      {space:'media',storageId:'LOCAL',bucket:'atlas'}
+    ],permissions:['READ','UPLOAD','CHECK','GRANT','DELETE','SIGN','PUBLIC']})});
   if(!response.ok) throw Error('Registration failed '+response.status);
   const credentials = await response.json();
   const proc = spawn(java,[classpath('restfs-sdk-kotlin',process.env.SDK_JAR || 'restfs-sdk-kotlin/build/libs/restfs-sdk-kotlin-jvm-0.1.0.jar'),

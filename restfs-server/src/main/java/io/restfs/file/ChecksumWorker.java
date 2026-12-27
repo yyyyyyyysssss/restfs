@@ -1,5 +1,6 @@
 package io.restfs.file;
 
+import io.restfs.support.JobLog;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import io.restfs.storage.Buckets;
 import io.restfs.storage.StorageRegistry;
@@ -49,7 +50,7 @@ public class ChecksumWorker {
         try {
             stream.close(); // An incomplete S3 response is aborted, not drained.
         } catch (IOException | RuntimeException ex) {
-            log.warn("Failed to close checksum read for {}", fileId, ex);
+            log.warn("checksum.close_failed error={}", io.restfs.support.RequestLog.diagnostic(ex));
         }
     }
 
@@ -63,17 +64,19 @@ public class ChecksumWorker {
     public void run() {
         // Fixed rate uses a virtual thread instead of monopolizing the fixed-delay cleanup scheduler.
         if (maintenance.stopping() || !running.tryLock()) return;
+        var job = new JobLog("checksum");
         try {
-            processBatch();
+            processBatch(job);
         } catch (RuntimeException ex) {
             maintenance.count("checksum", "error");
-            throw ex;
+            job.failure(ex, true);
         } finally {
             running.unlock();
+            job.close();
         }
     }
 
-    private void processBatch() {
+    private void processBatch(JobLog job) {
         var due = files.selectList(Wrappers.lambdaQuery(FileObject.class)
                 .eq(FileObject::getStatus, FileStatus.READY).isNull(FileObject::getChecksum)
                 .le(FileObject::getChecksumDueAt, LocalDateTime.now(ZoneOffset.UTC))
@@ -81,6 +84,7 @@ public class ChecksumWorker {
                 .orderByAsc(FileObject::getChecksumDueAt).last("LIMIT " + batch));
         for (var file : due) {
             if (maintenance.stopping()) return;
+            job.processed(1);
             var read = new Read(file.getFileId());
             active = read;
             try {
@@ -88,7 +92,7 @@ public class ChecksumWorker {
             } catch (IOException | RuntimeException ex) {
                 if (read.cancelled) continue;
                 maintenance.count("checksum", "error");
-                log.warn("Checksum will retry after lease expiry for {}", file.getFileId(), ex);
+                job.failure(ex, true);
             } finally {
                 active = null;
             }

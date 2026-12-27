@@ -35,12 +35,11 @@ internal class UploadAuth(
         require(grant.mode == r.mode && grant.maxSize >= r.size && grant.grantId.isNotBlank()
             && (r.grantId == null || grant.grantId == r.grantId)
             && (grant.uploadId == null || grant.uploadId == r.uploadId)
-            && (r.storageId == null || r.storageId == grant.storageId)
-            && (r.visibility == null || grant.visibility == null || r.visibility == grant.visibility)
-            && (r.bucket == null || r.bucket == grant.bucket)) { "Upload scope changed" }
+            && (r.space == null && r.grantId == null || (r.space ?: "default") == (grant.space ?: "default"))
+            && (r.visibility == null || grant.visibility == null || r.visibility == grant.visibility)) { "Upload scope changed" }
         val credential = Credential(grant.token, epoch(grant.expiresAt))
         grantVisibility = grant.visibility
-        request = r.copy(bucket = grant.bucket, storageId = grant.storageId, grantId = grant.grantId,
+        request = r.copy(space = grant.space, grantId = grant.grantId,
             visibility = r.visibility ?: grant.visibility)
         credential
     }
@@ -55,8 +54,7 @@ internal class UploadAuth(
     fun bind(session: UploadSession) {
         require(session.filename == request.filename && session.totalSize == request.size &&
             (request.uploadId == null || request.uploadId == session.uploadId) &&
-            (request.bucket == null || request.bucket == session.bucket) &&
-            (request.storageId == null || request.storageId == session.storageId)) { "Session mismatch" }
-        request = request.copy(uploadId = session.uploadId, bucket = session.bucket, storageId = session.storageId)
+            (request.space ?: "default") == session.space) { "Session mismatch" }
+        request = request.copy(uploadId = session.uploadId)
     }
 }

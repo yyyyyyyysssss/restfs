@@ -11,6 +11,18 @@ import java.util.Map;
 @RequiredArgsConstructor
 class StorageAdminController {
     private final StorageRegistry registry;
+    private final DirectDownloadProbes probes;
+
+    @PostMapping("/smb-shares")
+    List<String> smbShares(@RequestBody StorageRegistry.Input input) { return registry.smbShares(input); }
+
+    @PostMapping("/test-direct")
+    DirectDownloadProbes.Ticket direct(@RequestBody StorageRegistry.Input input) {
+        return probes.start(input);
+    }
+
+    @PostMapping("/test-direct/{id}/finish")
+    void finish(@PathVariable String id) { probes.finish(id); }
 
     @GetMapping
     List<StorageRegistry.View> list() { return registry.list(); }
@@ -23,7 +35,10 @@ class StorageAdminController {
     }
 
     @PostMapping
-    void save(@RequestBody StorageRegistry.Input input) { registry.save(input); }
+    Map<String,String> save(@RequestBody StorageRegistry.Input input) {
+        registry.save(input);
+        return Map.of("storageId", input.storageId());
+    }
 
     @PostMapping("/{id}/{action}")
     void change(@PathVariable String id, @PathVariable String action, @RequestParam long version) {

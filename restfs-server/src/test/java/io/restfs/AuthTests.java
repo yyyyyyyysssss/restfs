@@ -56,6 +56,71 @@ class AuthTests {
     }
 
     @Test
+    void routingChangesPreserveOwnedFilesAndPinnedSessions() throws Exception {
+        var login = mvc.perform(post("/api/v1/admin/auth/login").contentType("application/json")
+                .content(json.writeValueAsBytes(Map.of("token", ADMIN)))).andReturn().getResponse();
+        var cookie = login.getCookie("restfs_console");
+        String csrf = json.readTree(login.getContentAsByteArray()).path("csrf").asString();
+        String app = "routing";
+        seed(db, app);
+        var media = Map.of("storageId","LOCAL","bucket","atlas","space","media");
+        String auth = bearer(app);
+        String old = upload(auth, "old", "PRIVATE");
+        var claims = new HashMap<String,Object>(Map.of("sub","user","jti","logical-session","mode","MULTIPART",
+                "space","default","maxSize",3));
+        String token = "Bearer " + AppTokens.sign(app, SECRET, UPLOAD, 300, claims);
+        var task = mvc.perform(post(UPLOADS).header(AUTH, token).contentType("application/json")
+                .content(json.writeValueAsBytes(Map.of("filename","a","totalSize",3,"partSize",3))))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.space").value("default")).andReturn();
+        String upload = json.readTree(task.getResponse().getContentAsByteArray()).path("uploadId").asString();
+        var primary = Map.of("storageId","LOCAL","bucket","atlas","space","default");
+        for (var invalid : List.of(List.of(), List.of(media), List.of(primary,primary), List.of(primary,media,media))) {
+            mvc.perform(patch(APPS + "/" + app).param("status","ACTIVE").cookie(cookie).header("X-RestFS-CSRF",csrf)
+                    .contentType("application/json").content(json.writeValueAsBytes(Map.of("appName","Routes","locations",invalid))))
+                    .andExpect(status().isBadRequest());
+        }
+        for (var locations : List.of(List.of(media,primary), List.of(primary))) {
+            mvc.perform(patch(APPS + "/" + app).param("status","ACTIVE").cookie(cookie).header("X-RestFS-CSRF",csrf)
+                    .contentType("application/json").content(json.writeValueAsBytes(Map.of("appName","Routes",
+                            "permissions",List.of("READ","SIGN","UPLOAD","GRANT","DELETE","CHECK"),"locations",locations))))
+                    .andExpect(status().isNoContent());
+            mvc.perform(get(FILES + "/" + old).header(AUTH,auth)).andExpect(status().isOk());
+            mvc.perform(delete(FILES + "/" + old).header(AUTH,auth)).andExpect(status().isForbidden());
+            mvc.perform(multipart(FILES).file(data()).header(AUTH,auth).param("storageId","LOCAL").param("bucket","restfs"))
+                    .andExpect(status().isBadRequest());
+            if (locations.size() == 1) continue;
+            mvc.perform(multipart(FILES).file(data()).header(AUTH,auth).param("space","archive"))
+                    .andExpect(status().isForbidden());
+            mvc.perform(multipart(FILES).file(data()).header(AUTH,auth).param("space","media").param("bucket","restfs"))
+                    .andExpect(status().isBadRequest());
+            mvc.perform(multipart(FILES).file(data()).header(AUTH,auth))
+                    .andExpect(status().isCreated()).andExpect(jsonPath("$.space").value("default"));
+            mvc.perform(multipart(FILES).file(data()).header(AUTH,auth).param("space","default"))
+                    .andExpect(status().isCreated()).andExpect(jsonPath("$.space").value("default"));
+            for (String space : List.of("media","default","")) {
+                var simple = new HashMap<String,Object>(Map.of("sub","user","jti","simple-" + space,"mode","SIMPLE","maxSize",3));
+                if (!space.isEmpty()) simple.put("space",space);
+                String grant = "Bearer " + AppTokens.sign(app,SECRET,UPLOAD,300,simple);
+                if (space.equals("media")) {
+                    mvc.perform(multipart(FILES).file(data()).header(AUTH,grant).param("space","default"))
+                            .andExpect(status().isForbidden());
+                }
+                mvc.perform(multipart(FILES).file(data()).header(AUTH,grant))
+                        .andExpect(status().isCreated()).andExpect(jsonPath("$.space").value(space.isEmpty() ? "default" : space));
+            }
+        }
+        assertEquals("restfs", db.queryForObject("SELECT bucket_name FROM upload_session WHERE upload_id=?", String.class, upload));
+        assertEquals("atlas", db.queryForObject("SELECT DISTINCT bucket_name FROM file_object WHERE app_id=? AND space_code='media'", String.class, app));
+        mvc.perform(get(UPLOADS + "/" + upload).header(AUTH,token)).andExpect(status().isOk());
+        claims.put("uploadId", upload);
+        String renewed = "Bearer " + AppTokens.sign(app,SECRET,UPLOAD,300,claims);
+        mvc.perform(multipart(HttpMethod.PUT,UPLOADS + "/" + upload + "/parts/1").file(data()).header(AUTH,renewed))
+                .andExpect(status().isOk());
+        mvc.perform(get(UPLOADS + "/" + upload).header(AUTH,renewed))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.space").value("default"));
+    }
+
+    @Test
     void probesArePublicAndScrapeCredentialIsScoped() throws Exception {
         for (String probe : List.of("liveness", "readiness"))
             mvc.perform(get("/actuator/health/" + probe)).andExpect(status().isOk());
@@ -78,8 +143,8 @@ class AuthTests {
         var row = db.queryForMap("SELECT * FROM app WHERE app_id=?", appId);
         assertEquals("Atlas", row.get("app_name"));
         assertEquals("CHECK,GRANT,READ,SIGN,UPLOAD", row.get("permissions"));
-        assertEquals("restfs", db.queryForObject("SELECT bucket_name FROM app_storage WHERE app_id=?",String.class,appId));
-        assertEquals("LOCAL", db.queryForObject("SELECT storage_id FROM app_storage WHERE app_id=?",String.class,appId));
+        assertEquals("restfs", db.queryForObject("SELECT bucket_name FROM app_space WHERE app_id=?",String.class,appId));
+        assertEquals("LOCAL", db.queryForObject("SELECT storage_id FROM app_space WHERE app_id=?",String.class,appId));
         assertFalse(row.get("secret_ciphertext").toString().contains(secret));
         String auth = "Bearer " + AppTokens.sign(appId, secret, APP, 300, Map.of());
         var id = upload(auth, "registered", "PRIVATE");
@@ -90,14 +155,105 @@ class AuthTests {
     @Test
     void workspaceDefaultRoutesUploadsAndRejectsUnauthorizedBucket() throws Exception {
         var response = mvc.perform(post(APPS).header(AUTH,"Bearer "+ADMIN).contentType("application/json").content("""
-                {"appName":"photos","locations":[{"storageId":"LOCAL","bucket":"atlas","name":"Photos"}]}
+                {"appName":"photos","locations":[{"storageId":"LOCAL","bucket":"atlas","space":"default"}]}
                 """)).andExpect(status().isCreated()).andReturn().getResponse();
         var body = json.readTree(response.getContentAsByteArray());
         String auth = "Bearer " + AppTokens.sign(body.path("appId").asString(),body.path("appSecret").asString(),APP,300,Map.of());
         String id = upload(auth, "default", "PRIVATE");
         assertEquals("atlas",db.queryForObject("SELECT bucket_name FROM file_object WHERE file_id=?",String.class,id));
         mvc.perform(multipart(FILES).file(new MockMultipartFile("file","bad.txt","text/plain","bad".getBytes()))
-                .param("bucket","restfs").header(AUTH,auth)).andExpect(status().isForbidden());
+                .param("bucket","restfs").header(AUTH,auth)).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void independentDavPasswordLifecycle(@org.springframework.boot.test.web.server.LocalServerPort int port) throws Exception {
+        var login = mvc.perform(post("/api/v1/admin/auth/login").contentType("application/json")
+                .content(json.writeValueAsBytes(Map.of("token", ADMIN)))).andReturn().getResponse();
+        var cookie = login.getCookie("restfs_console");
+        String csrf = json.readTree(login.getContentAsByteArray()).path("csrf").asString();
+        for (var invalid : List.of("null", "42", "\"other\"")) {
+            mvc.perform(post(APPS).header(AUTH, "Bearer " + ADMIN).contentType("application/json")
+                    .content("{\"appName\":\"test\",\"webdavAuth\":" + invalid + "}")).andExpect(status().isBadRequest());
+        }
+        var created = mvc.perform(post(APPS).header(AUTH, "Bearer " + ADMIN).contentType("application/json")
+                .content("{\"appName\":\"independent\",\"webdavMode\":\"READ_ONLY\"}"))
+                .andExpect(status().isCreated()).andExpect(header().string("Cache-Control","no-store"))
+                .andReturn().getResponse();
+        var keys = json.readTree(created.getContentAsByteArray());
+        String id = keys.path("appId").asString();
+        String secret = keys.path("appSecret").asString();
+        String password = keys.path("webdavPassword").asString();
+        assertTrue(password.matches("[A-Za-z0-9]{24}"));
+        String path = APPS + "/" + id;
+        mvc.perform(get(path).cookie(cookie)).andExpect(jsonPath("$.webdavAuth").value("INDEPENDENT"))
+                .andExpect(jsonPath("$.webdavPasswordSet").value(true))
+                .andExpect(jsonPath("$.webdavPassword").doesNotExist()).andExpect(jsonPath("$.passwordHash").doesNotExist());
+        assertFalse(mvc.perform(get(APPS).cookie(cookie)).andReturn().getResponse().getContentAsString().contains(password));
+        assertNotEquals(password, db.queryForObject("SELECT password_hash FROM app_webdav_password WHERE app_id=?",String.class,id));
+        try (var client = java.net.http.HttpClient.newHttpClient()) {
+            class Dav {
+                void check(String value, int expected) throws Exception {
+                    var basic = java.util.Base64.getEncoder().encodeToString((id + ":" + value)
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    var request = java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://127.0.0.1:" + port + "/dav/"))
+                            .header(AUTH, "Basic " + basic).header("Depth","1")
+                            .method("PROPFIND",java.net.http.HttpRequest.BodyPublishers.noBody()).build();
+                    assertEquals(expected,client.send(request,java.net.http.HttpResponse.BodyHandlers.discarding()).statusCode());
+                }
+            }
+            var dav = new Dav();
+            dav.check(password,207);
+            dav.check(secret,401);
+            mvc.perform(patch(path).cookie(cookie).header("X-RestFS-CSRF",csrf).param("status","ACTIVE")
+                    .contentType("application/json").content("{\"appName\":\"rename\"}")).andExpect(status().isNoContent());
+            dav.check(password,207);
+            mvc.perform(post(path + "/reset-webdav-password").cookie(cookie)).andExpect(status().isForbidden());
+            var rotated = mvc.perform(post(path + "/reset-webdav-password").cookie(cookie).header("X-RestFS-CSRF",csrf))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.appSecret").doesNotExist()).andReturn().getResponse();
+            String next = json.readTree(rotated.getContentAsByteArray()).path("webdavPassword").asString();
+            dav.check(password,401);
+            dav.check(next,207);
+            mvc.perform(get(FILES + "/missing").header(AUTH, "Bearer " + AppTokens.sign(id,secret,APP,300,Map.of())))
+                    .andExpect(status().isNotFound());
+            mvc.perform(patch(path).cookie(cookie).header("X-RestFS-CSRF",csrf).param("status","ACTIVE")
+                    .contentType("application/json").content("{\"appName\":\"shared\",\"webdavAuth\":\"APP_SECRET\"}"))
+                    .andExpect(status().isNoContent());
+            dav.check(next,401);
+            dav.check(secret,207);
+            mvc.perform(post(path + "/reset-webdav-password").cookie(cookie).header("X-RestFS-CSRF",csrf))
+                    .andExpect(status().isConflict());
+            var switched = mvc.perform(patch(path).cookie(cookie).header("X-RestFS-CSRF",csrf).param("status","ACTIVE")
+                    .contentType("application/json").content("{\"appName\":\"own\",\"webdavAuth\":\"INDEPENDENT\"}"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.appSecret").doesNotExist()).andReturn().getResponse();
+            dav.check(secret,401);
+            dav.check(next,401);
+            dav.check(json.readTree(switched.getContentAsByteArray()).path("webdavPassword").asString(),207);
+        }
+    }
+
+    @Test
+    void webdavModeValidationAndPartialUpdates() throws Exception {
+        for (String value : List.of("null","1","\"INVALID\"")) {
+            mvc.perform(post(APPS).header(AUTH,"Bearer " + ADMIN).contentType("application/json")
+                    .content("{\"appName\":\"DAV\",\"webdavMode\":" + value + "}")).andExpect(status().isBadRequest());
+        }
+        var login = mvc.perform(post("/api/v1/admin/auth/login").contentType("application/json")
+                .content(json.writeValueAsBytes(Map.of("token", ADMIN)))).andReturn().getResponse();
+        var cookie = login.getCookie("restfs_console");
+        var csrf = json.readTree(login.getContentAsByteArray()).path("csrf").asString();
+        var result = mvc.perform(post(APPS).header(AUTH,"Bearer " + ADMIN).contentType("application/json")
+                .content("{\"appName\":\"DAV\",\"webdavMode\":\"READ_WRITE\"}")).andExpect(status().isCreated())
+                .andReturn().getResponse();
+        var path = APPS + "/" + json.readTree(result.getContentAsByteArray()).path("appId").asString();
+        for (String mode : List.of("", "READ_ONLY", "OFF")) {
+            var body = new HashMap<String,String>();
+            body.put("appName","DAV");
+            if (!mode.isEmpty()) body.put("webdavMode",mode);
+            mvc.perform(patch(path).param("status","ACTIVE").cookie(cookie).header("X-RestFS-CSRF",csrf)
+                    .contentType("application/json").content(json.writeValueAsBytes(body))).andExpect(status().isNoContent());
+            mvc.perform(get(path).cookie(cookie)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.webdavMode").value(mode.isEmpty() ? "READ_WRITE" : mode));
+        }
     }
 
     @Test
@@ -109,8 +265,8 @@ class AuthTests {
         String admin = "Bearer " + ADMIN;
         mvc.perform(get("/api/v1/storages").header(AUTH, admin)).andExpect(status().isUnauthorized());
         for (var field : java.util.List.of(Map.of("permissions", new String[]{"SIGN"}),
-                Map.of("locations",List.of(Map.of("storageId","LOCAL","bucket","unknown","name","bad"))),
-                Map.of("locations",List.of(Map.of("storageId","S3","bucket","restfs","name","bad"))),
+                Map.of("locations",List.of(Map.of("storageId","LOCAL","bucket","unknown","space","default"))),
+                Map.of("locations",List.of(Map.of("storageId","S3","bucket","restfs","space","default"))),
                 Map.of("maxSize", 0), Map.of("permissions", new String[]{}))) {
             var input = new HashMap<String, Object>(field);
             input.put("appName", "invalid");
@@ -119,11 +275,11 @@ class AuthTests {
         }
         assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM app WHERE app_name='invalid'", Integer.class));
         mvc.perform(post(APPS).header(AUTH, admin).contentType("application/json").content("""
-                {"appName":"restricted","permissions":["UPLOAD","GRANT"],"locations":[{"storageId":"LOCAL","bucket":"atlas","name":"docs"}],"maxSize":123}
+                {"appName":"restricted","permissions":["UPLOAD","GRANT"],"locations":[{"storageId":"LOCAL","bucket":"atlas","space":"default"}],"maxSize":123}
                 """)).andExpect(status().isCreated());
         assertEquals(1, db.queryForObject("""
                 SELECT COUNT(*) FROM app WHERE app_name='restricted' AND permissions='GRANT,UPLOAD'
-                AND max_size=123 AND app_id IN (SELECT app_id FROM app_storage WHERE bucket_name='atlas')
+                AND max_size=123 AND app_id IN (SELECT app_id FROM app_space WHERE bucket_name='atlas')
                 """, Integer.class));
     }
 
@@ -196,9 +352,8 @@ class AuthTests {
         String csrf = json.readTree(login.getContentAsByteArray()).path("csrf").asString();
         String url = "/api/v1/admin/storages/LOCAL/objects";
         var dir = java.nio.file.Files.createDirectories(java.nio.file.Path.of("target/auth-objects/restfs/photos"));
-        String name = "523afd3e0874468d91e11d3180aebb19.png";
-        var before = db.queryForObject("SELECT count(*) FROM file_object", Long.class);
-        for (String invalid : List.of("../escape", "sub/file", "a".repeat(32)+".png.thumb-128.jpg", "test.upload")) {
+        String name = java.util.UUID.randomUUID().toString().replace("-", "") + ".png";
+        for (String invalid : List.of("../escape", "sub/file", "..", "bad%2fname")) {
             mvc.perform(put(url).cookie(cookie).header("X-RestFS-CSRF",csrf).param("bucket","restfs")
                     .param("name", invalid).content("a")).andExpect(status().isBadRequest());
         }
@@ -207,10 +362,13 @@ class AuthTests {
         mvc.perform(put(url).cookie(cookie).header("X-RestFS-CSRF",csrf).param("bucket","restfs")
                 .param("path","photos").param("name",name).content("new")).andExpect(status().isConflict());
         assertEquals("first",java.nio.file.Files.readString(dir.resolve(name)));
-        assertEquals(before,db.queryForObject("SELECT count(*) FROM file_object", Long.class));
+        // Other tests can still be completing multipart uploads in the shared database.
+        assertEquals(0L, db.queryForObject(
+                "SELECT count(*) FROM file_object WHERE original_name=? OR external_path=?",
+                Long.class, name, "photos/" + name));
         mvc.perform(get(url).cookie(cookie).param("bucket","restfs").param("path","photos"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.items[?(@.name == '" + name + "')].reserved")
-                        .value(org.hamcrest.Matchers.contains(false)));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[?(@.name == '" + name + "')].name")
+                        .value(org.hamcrest.Matchers.contains(name)));
         mvc.perform(delete(url).cookie(cookie).header("X-RestFS-CSRF",csrf)
                 .param("bucket","restfs").param("path","photos/"+name).param("size","5"))
                 .andExpect(status().isOk());
@@ -230,12 +388,25 @@ class AuthTests {
         String key = db.queryForObject("SELECT object_key FROM file_object WHERE file_id=?",String.class,id);
         assertTrue(key.endsWith(".mp4"));
         String folder = key.substring(0,2) + "/" + key.substring(2,4);
-        var listing = mvc.perform(get(base).cookie(cookie).param("bucket","restfs").param("path",folder))
-                .andExpect(status().isOk()).andReturn().getResponse();
-        var items = json.readTree(listing.getContentAsByteArray()).path("items");
-        var movie = items.valueStream().filter(item -> key.equals(item.path("name").asString())).findFirst().orElseThrow();
-        assertEquals("movie.mp4", movie.path("filename").asString());
-        assertEquals("video/mp4", movie.path("contentType").asString());
+        var root = java.nio.file.Path.of("target/auth-objects/restfs");
+        var managed = root.resolve("app-alpha").resolve(folder).resolve(key);
+        assertTrue(java.nio.file.Files.exists(managed));
+        // Other tests may already have created more than one page of shard directories.
+        mvc.perform(get(base).cookie(cookie).param("bucket","restfs").param("cursor","app-"))
+                .andExpect(jsonPath("$.items[?(@.name == 'app-alpha')].directory").value(org.hamcrest.Matchers.contains(true)));
+        String directory = "app-alpha/" + folder;
+        String physical = directory + "/" + key;
+        mvc.perform(get(base).cookie(cookie).param("bucket","restfs").param("path",directory))
+                .andExpect(jsonPath("$.items[?(@.name == '" + key + "')].filename").value(org.hamcrest.Matchers.contains(key)))
+                .andExpect(jsonPath("$.items[0].reserved").doesNotExist())
+                .andExpect(jsonPath("$.items[0].fileId").doesNotExist());
+        var range = mvc.perform(get(base + "/content").cookie(cookie).param("bucket","restfs")
+                        .param("path",physical).header("Range","bytes=1-3"))
+                .andExpect(request().asyncStarted()).andReturn();
+        mvc.perform(asyncDispatch(range)).andExpect(status().isPartialContent()).andExpect(content().string("123"));
+        // A separate physical file can have the same basename.
+        java.nio.file.Files.createDirectories(root.resolve(folder));
+        java.nio.file.Files.writeString(root.resolve(folder).resolve(key), "0123456789");
         var response = mvc.perform(get(base + "/content").cookie(cookie).param("bucket","restfs")
                         .param("path",folder+"/"+key).header("Range","bytes=2-5"))
                 .andExpect(request().asyncStarted()).andReturn();
@@ -243,7 +414,6 @@ class AuthTests {
         mvc.perform(asyncDispatch(response)).andExpect(status().isPartialContent())
                 .andExpect(content().contentType("video/mp4")).andExpect(header().doesNotExist("Content-Disposition"))
                 .andExpect(content().string("2345"));
-        var root = java.nio.file.Path.of("target/auth-objects/restfs");
         var png = root.resolve(folder).resolve("no-extension");
         java.nio.file.Files.write(png, new byte[]{(byte)137,80,78,71,13,10,26,10,0});
         mvc.perform(head(base+"/content").cookie(cookie).param("bucket","restfs").param("path",folder+"/no-extension"))
@@ -251,7 +421,7 @@ class AuthTests {
         mvc.perform(head(base+"/content").cookie(cookie).param("bucket","restfs").param("path",folder+"/"+key)
                         .param("download","true")).andExpect(header().exists("Content-Disposition"));
         String csrf = json.readTree(login.getContentAsByteArray()).path("csrf").asString();
-        for (String target : List.of(folder, folder + "/" + key, folder + "/no-extension")) {
+        for (String target : List.of(folder, folder + "/no-extension")) {
             mvc.perform(delete(base).cookie(cookie).header("X-RestFS-CSRF",csrf)
                     .param("bucket","restfs").param("path",target).param("size","10"))
                     .andExpect(status().isConflict());
@@ -260,9 +430,12 @@ class AuthTests {
                 .param("bucket","restfs").param("path",folder+"/no-extension").param("size","9"))
                 .andExpect(status().isOk());
         assertFalse(java.nio.file.Files.exists(png));
-        mvc.perform(delete("/api/v1/admin/files/"+id).cookie(cookie).header("X-RestFS-CSRF",csrf))
+        mvc.perform(delete(base).cookie(cookie).header("X-RestFS-CSRF",csrf)
+                        .param("bucket","restfs").param("path",physical).param("size","10"))
                 .andExpect(status().isOk());
-        assertFalse(java.nio.file.Files.exists(root.resolve(folder).resolve(key)));
+        assertFalse(java.nio.file.Files.exists(managed));
+        assertEquals(key, db.queryForObject("SELECT object_key FROM file_object WHERE file_id=?", String.class, id));
+        assertTrue(java.nio.file.Files.deleteIfExists(root.resolve(folder).resolve(key)));
     }
 
     @Test
@@ -283,7 +456,7 @@ class AuthTests {
                 .andExpect(status().isConflict());
         mvc.perform(get(base).cookie(cookie)).andExpect(jsonPath("$[1].storageId").value("archive"));
         mvc.perform(multipart(FILES).file(data()).param("storageId","archive").header(AUTH,bearer("alpha")))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isBadRequest());
         for (String op : List.of("archive/default?version=1", "LOCAL/default?version=1",
                 "archive/disable?version=1","archive/enable?version=2","archive/disable?version=3","archive/delete?version=4"))
             mvc.perform(post(base+"/"+op).cookie(cookie).header("X-RestFS-CSRF",csrf)).andExpect(status().isOk());
@@ -301,14 +474,15 @@ class AuthTests {
         String id = json.readTree(result.getContentAsByteArray()).path("fileId").asString();
         mvc.perform(post(objects+"/import").cookie(cookie).header("X-RestFS-CSRF",csrf)
                 .contentType("application/json").content(json.writeValueAsBytes(request))).andExpect(status().isConflict());
-        mvc.perform(delete(objects).cookie(cookie).header("X-RestFS-CSRF",csrf)
-                .param("bucket","restfs").param("path","523afd3e0874468d91e11d3180aebb19.txt").param("size","8"))
-                .andExpect(status().isConflict());
         var pending = mvc.perform(get(FILES+"/"+id+"/content").header(AUTH,bearer("alpha")))
                 .andExpect(request().asyncStarted()).andReturn();
         mvc.perform(asyncDispatch(pending)).andExpect(content().string("existing"));
+        mvc.perform(delete(objects).cookie(cookie).header("X-RestFS-CSRF",csrf)
+                .param("bucket","restfs").param("path","523afd3e0874468d91e11d3180aebb19.txt").param("size","8"))
+                .andExpect(status().isOk());
+        assertFalse(java.nio.file.Files.exists(source));
+        assertEquals(request.get("path"), db.queryForObject("SELECT external_path FROM file_object WHERE file_id=?", String.class, id));
         mvc.perform(delete(FILES+"/"+id).header(AUTH,bearer("alpha"))).andExpect(status().is2xxSuccessful());
-        assertEquals("existing", java.nio.file.Files.readString(source));
     }
 
     private String grant(String key, String mode, String subject, String id) {
@@ -316,11 +490,43 @@ class AuthTests {
         claims.put("sub", subject);
         claims.put("jti", key);
         claims.put("mode", mode);
-        claims.put("storageId", "LOCAL");
-        claims.put("bucket", "restfs");
         claims.put("maxSize", 3);
         if (id != null) claims.put("uploadId", id);
         return "Bearer " + AppTokens.sign("alpha", SECRET, UPLOAD, 300, claims);
+    }
+
+    @Test
+    void logsRealAsyncDownloadOnceAfterStreaming(
+            @org.springframework.boot.test.web.server.LocalServerPort int port) throws Exception {
+        String auth = bearer("alpha");
+        String id = upload(auth, "async-logging", "PRIVATE");
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger("io.restfs.access.http");
+        var messages = new java.util.concurrent.LinkedBlockingQueue<String>();
+        var capture = new ch.qos.logback.core.AppenderBase<ch.qos.logback.classic.spi.ILoggingEvent>() {
+            @Override protected void append(ch.qos.logback.classic.spi.ILoggingEvent event) {
+                messages.add(event.getFormattedMessage());
+            }
+        };
+        capture.start();
+        logger.addAppender(capture);
+        try (var client = java.net.http.HttpClient.newHttpClient()) {
+            var url = java.net.URI.create("http://127.0.0.1:" + port + FILES + "/" + id + "/content");
+            var response = client.send(java.net.http.HttpRequest.newBuilder(url).header(AUTH, auth).build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(200, response.statusCode());
+            assertArrayEquals(data().getBytes(), response.body());
+            var line = messages.poll(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertNotNull(line);
+            assertTrue(line.contains("rid=" + response.headers().firstValue("X-Request-Id").orElseThrow()));
+            assertTrue(line.contains("bytesOut=" + response.body().length), line);
+            assertTrue(line.contains("backend=LOCAL"), line);
+            assertTrue(line.contains("route=/api/v1/files/{id}/content"), line);
+            assertFalse(line.contains(id));
+            assertTrue(messages.isEmpty());
+        } finally {
+            logger.detachAppender(capture);
+            capture.stop();
+        }
     }
 
     private String upload(String auth, String key, String visibility) throws Exception {
@@ -382,7 +588,7 @@ class AuthTests {
     @Test
     void directUploadIsLimitedAndCannotReplayAfterDeletion() throws Exception {
         String token = grant("one", "SIMPLE", "user", null);
-        mvc.perform(multipart(FILES).file(data()).param("bucket", "atlas").header(AUTH, token)).andExpect(status().isForbidden());
+        mvc.perform(multipart(FILES).file(data()).param("bucket", "atlas").header(AUTH, token)).andExpect(status().isBadRequest());
         mvc.perform(multipart(FILES).file(data()).param("visibility", "PUBLIC").header(AUTH, token)).andExpect(status().isForbidden());
         mvc.perform(multipart(FILES).file(new MockMultipartFile("file","a","text/plain", new byte[4]))
                 .header(AUTH, token)).andExpect(status().isForbidden());

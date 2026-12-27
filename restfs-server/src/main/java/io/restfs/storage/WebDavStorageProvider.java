@@ -32,8 +32,11 @@ final class WebDavStorageProvider extends StagedStorageProvider {
     private final String endpoint;
     private final CloseableHttpClient client;
 
-    WebDavStorageProvider(String endpoint, String user, String password, Path root) {
+    private final Map<String,String> folders;
+
+    WebDavStorageProvider(String endpoint, String user, String password, Path root, Map<String,String> folders) {
         super(root);
+        this.folders = Map.copyOf(folders);
         this.endpoint = endpoint.replaceFirst("/+$", "") + "/";
         var credentials = new BasicCredentialsProvider();
         credentials.setCredentials(new AuthScope(HttpHost.create(URI.create(this.endpoint))),
@@ -52,10 +55,17 @@ final class WebDavStorageProvider extends StagedStorageProvider {
         try { client.close(); } catch (IOException e) { throw new StorageException(e); }
     }
 
-    private String path(ObjectKey key) { return key.bucket() + "/" + key.safeFilename(); }
+    private String folder(String bucket) {
+        String name = folders.getOrDefault(bucket, bucket);
+        return name.isEmpty() ? "" : encode(name) + "/";
+    }
+
+    private String path(ObjectKey key) { return folder(key.bucket()) + key.managedPath(); }
 
     private HttpUriRequestBase request(String method, String relative) {
-        return new HttpUriRequestBase(method, URI.create(endpoint + relative));
+        var request = new HttpUriRequestBase(method, URI.create(endpoint + relative));
+        if (DavLoop.chain() != null) request.setHeader(DavLoop.HEADER, DavLoop.chain());
+        return request;
     }
 
     private ClassicHttpResponse send(HttpUriRequestBase request, int... expected) throws IOException {
@@ -108,7 +118,7 @@ final class WebDavStorageProvider extends StagedStorageProvider {
     }
 
     private String readPath(ObjectKey key) {
-        return key.externalPath() == null ? path(key) : encode(key.externalPath());
+        return key.externalPath() == null ? path(key) : folder(key.bucket()) + encode(key.externalPath());
     }
 
     private HttpUriRequestBase propfind(String relative, int depth) {
@@ -121,11 +131,20 @@ final class WebDavStorageProvider extends StagedStorageProvider {
     }
 
     @Override public void change(Change c) {
+        changeInFolder(c, c.path());
+    }
+
+    @Override public void moveExternal(Change c, String targetFolder) {
+        changeInFolder(c, targetFolder);
+    }
+
+    private void changeInFolder(Change c, String targetFolder) {
         if (c.action() == Action.RMDIR) throw ApiException.invalid("WebDAV DELETE may remove a whole directory");
         String suffix = c.directory() ? "/" : "";
-        var req = request(c.action() == Action.MKDIR ? "MKCOL" : "MOVE", encode(c.source()) + suffix);
+        var req = request(c.action() == Action.MKDIR ? "MKCOL" : "MOVE", folder(c.bucket()) + encode(c.source()) + suffix);
         if (c.action() == Action.RENAME) {
-            req.setHeader("Destination", endpoint + encode(c.target()) + suffix);
+            var dest = new Destination(c.bucket(), targetFolder, c.newName());
+            req.setHeader("Destination", endpoint + folder(c.bucket()) + encode(dest.path()) + suffix);
             req.setHeader("Overwrite", "F");
         }
         try (var response = send(req, 201, 204, 405, 412)) {
@@ -134,11 +153,12 @@ final class WebDavStorageProvider extends StagedStorageProvider {
     }
 
     @Override public void scan(String bucket, String path, java.util.function.Consumer<Item> accept) {
-        String relative = path.isEmpty() ? "" : encode(path) + "/";
+        String relative = folder(bucket) + (path.isEmpty() ? "" : encode(path) + "/");
         var r = propfind(relative, 1);
         try (var response = send(r, 207)) {
             readDirectory(response.getEntity().getContent(), URI.create(endpoint + relative), accept);
-        } catch (Exception e) { throw new StorageException(e); }
+        } catch (ApiException e) { throw e; }
+        catch (Exception e) { throw new StorageException(e); }
     }
 
     private static String propertyText(XMLStreamReader reader) throws XMLStreamException {
@@ -204,10 +224,10 @@ final class WebDavStorageProvider extends StagedStorageProvider {
 
     @Override
     public boolean createFile(Destination dest, InputStream data, long size, String contentType) {
-        String relative = encode(dest.path());
+        String relative = folder(dest.bucket()) + encode(dest.path());
         var context = HttpClientContext.create();
         if (dest.parents() && !dest.folder().isEmpty()) {
-            String parent = "";
+            String parent = folder(dest.bucket());
             for (String segment : dest.folder().split("/")) {
                 parent += encode(segment) + "/";
                 try (var dir = send(context, request("MKCOL", parent), 201, 405)) {
@@ -228,12 +248,16 @@ final class WebDavStorageProvider extends StagedStorageProvider {
     }
 
     @Override public String upload(ObjectKey key, String contentType, Supplier<InputStream> data, long size) {
-        String dir = key.bucket() + "/";
+        String parent = path(key).substring(0, path(key).lastIndexOf('/'));
         // Authenticate before sending the non-repeatable PUT stream. Never share a context across uploads.
         var context = HttpClientContext.create();
         try {
-            try (var mkdir = send(context, request("MKCOL", dir), 201, 405)) {
-                if (mkdir.getCode() == 405) directory(context, dir);
+            String dir = "";
+            for (String part : parent.split("/")) {
+                dir += part + "/";
+                try (var mkdir = send(context, request("MKCOL", dir), 201, 405)) {
+                    if (mkdir.getCode() == 405) directory(context, dir);
+                }
             }
             var put = request("PUT", path(key));
             try (var stream = data.get()) {
@@ -306,8 +330,17 @@ final class WebDavStorageProvider extends StagedStorageProvider {
     }
 
     @Override public void deleteWithVariants(ObjectKey key, Set<String> names) {
-        for (String name : names) delete(new ObjectKey(key.bucket(), name));
+        for (String name : names) delete(key.sibling(name));
         delete(key);
+    }
+
+    @Override public void deleteDavCollection(String bucket, String path) {
+        StorageBrowser.validate(path);
+        // Recheck the unfiltered listing. The browser hides names outside its
+        // supported character set, but upstream DELETE would also remove them.
+        scan(bucket, path, child -> { throw ApiException.conflict("Folder is not empty"); });
+        try (var ignored = send(request("DELETE", folder(bucket) + encode(path) + "/"), 200, 204)) { }
+        catch (IOException e) { throw new StorageException(e); }
     }
 
     @Override public void delete(ObjectKey key) {

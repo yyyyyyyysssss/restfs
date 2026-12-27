@@ -1,5 +1,6 @@
 package io.restfs.upload;
 
+import io.restfs.support.JobLog;
 import com.baomidou.mybatisplus.annotation.DbType;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import io.restfs.storage.Buckets;
@@ -41,10 +42,13 @@ public class UploadRetentionJob {
     @Scheduled(fixedRateString = "${restfs.retention.interval:1h}", initialDelayString = "${restfs.retention.interval:1h}")
     public void run() {
         if (maintenance.stopping() || !running.tryLock()) return;
+        var job = new JobLog("retention");
         try {
             for (int round = 0; round < 20; round++) {
                 if (maintenance.stopping()) return;
-                if (grants.deleteExpired(LocalDateTime.now(ZoneOffset.UTC).minusMinutes(1), batch) < batch) break;
+                int expired = grants.deleteExpired(LocalDateTime.now(ZoneOffset.UTC).minusMinutes(1), batch);
+                job.processed(expired);
+                if (expired < batch) break;
             }
             var cutoff = LocalDateTime.now(ZoneOffset.UTC).minus(retention);
             for (var state : new UploadStatus[]{COMPLETED, ABORTED, EXPIRED}) {
@@ -52,14 +56,16 @@ public class UploadRetentionJob {
                 for (int round = 0; round < 20; round++) {
                     if (maintenance.stopping()) return;
                     int removed = tx.execute(status -> removeBatch(state, cutoff));
+                    job.processed(removed);
                     if (removed == 0 || removed < batch) break;
                 }
             }
         } catch (RuntimeException ex) {
             maintenance.count("retention", "error");
-            throw ex;
+            job.failure(ex, true);
         } finally {
             running.unlock();
+            job.close();
         }
     }
 

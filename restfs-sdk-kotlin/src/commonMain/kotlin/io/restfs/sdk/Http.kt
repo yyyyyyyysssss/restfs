@@ -35,7 +35,7 @@ internal fun form(data: ByteArray, name: String, type: String, fields: Map<Strin
 
 class DownloadInfo(val status: Int, val etag: String?, val contentRange: String?, val length: Long?, val contentType: String? = null)
 internal class Receiver(val start: (DownloadInfo) -> Unit, val write: (ByteArray, Int) -> Unit)
-internal class Response(val status: Int, val text: String, val retryAfterMs: Long? = null)
+internal class Response(val status: Int, val text: String, val retryAfterMs: Long? = null, val location: String? = null)
 internal class TransportFailure(cause: Throwable) : Exception(cause)
 
 data class RetryEvent(val method: String, val status: Int?, val code: String, val attempt: Int, val delayMs: Long)
@@ -45,20 +45,23 @@ internal class Http(val config: ClientConfig) {
     private val transport = Transport(config)
     fun close() = transport.close()
 
-    private data class Scope(val storage: String, val bucket: String, val visibility: FileVisibility)
+    private data class Scope(val space: String, val visibility: FileVisibility)
     private data class Cached(val value: UploadCapabilities, val saved: TimeMark)
     private val cached = mutableMapOf<Scope?, Cached>()
     private val capsLock = Mutex()
 
-    suspend fun capabilities(auth: Credentials, grant: UploadAuth? = null, force: Boolean = false): UploadCapabilities {
+    suspend fun capabilities(auth: Credentials, grant: UploadAuth? = null, force: Boolean = false, space: String? = null): UploadCapabilities {
+        if (space != null) {
+            require(space.matches(Regex("[a-z][a-z0-9_-]{0,63}")))
+            return request(auth, "GET", "/upload-capabilities?space=$space").capabilities()
+        }
         suspend fun fetch() = request(auth, "GET", "/upload-capabilities").capabilities()
         // One APP per client. A grant restricts visible storage and changes the default visibility.
-        // Never infer a legacy grant's missing scope from another upload.
         if (config.capabilitiesTtlMs == 0L) return fetch()
         val scope = grant?.let {
             auth.get()
             val r = it.request
-            Scope(r.storageId ?: return fetch(), r.bucket ?: return fetch(), it.grantVisibility ?: return fetch())
+            Scope(r.space ?: "default", it.grantVisibility ?: return fetch())
         }
         return capsLock.withLock {
             val hit = cached[scope]

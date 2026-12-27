@@ -10,6 +10,12 @@ npm install @restfs/sdk
 
 要求 Node.js >= 20（浏览器端支持现代 ESM 与 Web Worker 环境）。
 
+## 应用空间
+
+可信服务端通过 `await client.storages()` 查看 `spaces` 和 `defaultSpace`。调用 `await client.upload(file, {space: 'media'})` 或配置 `defaultSpace`。省略目标时由 RestFS 使用应用默认空间。显式指定 `space: "default"` 也会使用当前应用默认位置。上传和查重只接受逻辑标识，例如 `client.check(checksum, size, "media")`。返回的文件元数据用 `space` 记录上传时的标识。
+
+浏览器的 tokenProvider 会收到 request.space。业务后端应按用户权限确定目标空间，续签时沿用原 space、grantId、uploadId 和 subject。已创建的分片任务始终使用创建时的物理位置。
+
 ## 浏览器端上传
 
 业务后端负责鉴权并签发临时 `UploadGrant`，浏览器直接将文件上传到 RestFS，无需暴露 `appSecret`。
@@ -69,8 +75,7 @@ const client = new NodeRestFsClient({
 // 1. 本地签发上传凭证（供前端直传）
 const grant = client.createUploadGrant({
   subject: userId,
-  bucket: 'restfs',
-  storageId: 'LOCAL',
+  space: 'media',
   mode: 'MULTIPART',
   maxSize: 100 * 1024 * 1024,
   expiresIn: 1800,

@@ -2,6 +2,7 @@ package io.restfs.storage;
 
 import io.restfs.api.ApiException;
 import io.restfs.auth.AppSecrets;
+import io.restfs.support.SecureRandomUtils;
 import io.restfs.storage.StorageFactory.Settings;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -18,7 +19,13 @@ import java.util.*;
 @Component
 @DependsOnDatabaseInitialization
 public final class StorageRegistry {
-    public record Input(String storageId, String name, StorageType type, Settings config, Long version) {}
+    public record Input(String storageId, String name, StorageType type, Settings config, Long version) {
+        public Input {
+            // Names are editable. Persist a separate identity for references, paths and encrypted settings.
+            if (storageId == null && (version == null || version == 0))
+                storageId = "st_" + SecureRandomUtils.newId();
+        }
+    }
     record View(String storageId, String name, StorageType type, Settings config, long version,
                 boolean enabled, boolean primary) {}
     private record Entry(Input input, ManagedStorage provider) {}
@@ -30,6 +37,8 @@ public final class StorageRegistry {
     private final TransactionTemplate tx;
     private final ObjectMapper json;
     private final String master;
+    @Value("${restfs.logging.storage.slow-threshold:1s}")
+    private java.time.Duration slowThreshold = java.time.Duration.ofSeconds(1);
     private final List<String> initialBuckets;
 
     StorageRegistry(StorageFactory factory, StorageInstanceMapper instances, TransactionTemplate tx, ObjectMapper json,
@@ -63,20 +72,89 @@ public final class StorageRegistry {
             var local = new Input("LOCAL", "Local", StorageType.LOCAL, config, 1L);
             instances.insert(new StorageInstance("LOCAL", "Local", StorageType.LOCAL, encode(local), true, true, 1L));
         }
-        var entries = new LinkedHashMap<String,Entry>();
-        var defaults = new ArrayList<String>();
-        for (var row : instances.selectList(Wrappers.lambdaQuery(StorageInstance.class).orderByAsc(StorageInstance::getStorageId))) {
-            String id = row.getStorageId();
-            var type = row.getStorageType();
-            var settings = decode(id, type, row.getConfigCiphertext());
-            var input = new Input(id, row.getName(), type, settings, row.getVersion());
-            var client = row.getEnabled() ? new ManagedStorage(factory.create(id, type, settings), directories) : null;
-            entries.put(id, new Entry(input, client));
-            if (row.getIsDefault()) defaults.add(id);
+        apply(instances.selectList(Wrappers.lambdaQuery(StorageInstance.class)
+                .orderByAsc(StorageInstance::getStorageId)));
+    }
+
+    private boolean unchanged(StorageInstance row) {
+        var cached = state == null ? null : state.entries.get(row.getStorageId());
+        return cached != null && cached.input.version.equals(row.getVersion())
+                && (cached.provider != null) == row.getEnabled();
+    }
+
+    // Share the mutation lock with console edits. Readers continue using the last published snapshot.
+    synchronized boolean refresh() {
+        if (state == null) return false;
+        var previous = state;
+        var rows = tx.execute(status -> {
+            var versions = instances.versions();
+            var changed = versions.stream().filter(row -> !unchanged(row))
+                    .map(StorageInstance::getStorageId).toList();
+            if (changed.isEmpty()) return versions;
+            var details = new HashMap<String, StorageInstance>();
+            for (var row : instances.selectByIds(changed)) details.put(row.getStorageId(), row);
+            return versions.stream().map(row -> {
+                var full = details.get(row.getStorageId());
+                if (full == null && unchanged(row)) return row;
+                // A writer can commit between the two reads at READ COMMITTED.
+                if (full == null || !row.getVersion().equals(full.getVersion())
+                        || !row.getEnabled().equals(full.getEnabled()) || !row.getIsDefault().equals(full.getIsDefault()))
+                    throw new IllegalStateException("Storage changed during refresh");
+                return full;
+            }).toList();
+        });
+        apply(rows);
+        return previous != state;
+    }
+
+    private void apply(List<StorageInstance> rows) {
+        var old = state;
+        String primary = null;
+        boolean changed = old == null || old.entries.size() != rows.size();
+        for (var row : rows) {
+            if (!unchanged(row)) changed = true;
+            if (row.getIsDefault()) {
+                if (primary != null) throw new IllegalStateException("Multiple system defaults");
+                primary = row.getStorageId();
+            }
         }
-        if (defaults.size() != 1 || entries.get(defaults.getFirst()).provider == null)
-            throw new IllegalStateException("Exactly one enabled default storage required");
-        publish(defaults.getFirst(), entries);
+        if (!changed && Objects.equals(primary, old.primary)) return;
+
+        var entries = new LinkedHashMap<String, Entry>();
+        var created = new ArrayList<ManagedStorage>();
+        try {
+            for (var row : rows) {
+                String id = row.getStorageId();
+                var previous = old == null ? null : old.entries.get(id);
+                if (unchanged(row)) {
+                    entries.put(id, previous);
+                    continue;
+                }
+                var type = row.getStorageType();
+                var settings = decode(id, type, row.getConfigCiphertext());
+                if (type == StorageType.SMB && settings.signingRequired() == null) settings = settings.withSigning(true);
+                var input = new Input(id, row.getName(), type, settings, row.getVersion());
+                ManagedStorage client = null;
+                if (row.getEnabled()) {
+                    if (previous != null && previous.provider != null && previous.input.type == type
+                            && previous.input.config.equals(settings)) {
+                        client = previous.provider;
+                    } else {
+                        client = new ManagedStorage(factory.create(id, type, settings), directories, id, slowThreshold);
+                        created.add(client);
+                    }
+                }
+                entries.put(id, new Entry(input, client));
+            }
+            publish(primary, entries);
+        } catch (RuntimeException failure) {
+            created.forEach(ManagedStorage::close);
+            throw failure;
+        }
+        if (old != null) old.entries.forEach((id, entry) -> {
+            var current = entries.get(id);
+            if (entry.provider != null && (current == null || current.provider != entry.provider)) entry.provider.close();
+        });
     }
 
     private void publish(String primary, Map<String,Entry> entries) {
@@ -84,26 +162,18 @@ public final class StorageRegistry {
         entries.forEach((id, entry) -> {
             if (entry.provider != null) buckets.put(id, List.copyOf(entry.input.config.buckets()));
         });
-        state = new Snapshot(primary, Map.copyOf(entries), Map.copyOf(buckets));
+        state = new Snapshot(primary != null && buckets.containsKey(primary) ? primary : null, Map.copyOf(entries), Map.copyOf(buckets));
     }
 
     public String defaultStorageId() { return state.primary; }
     public Set<String> ids() { return state.buckets.keySet(); }
 
-    public Set<String> visibleIds() {
-        var access = io.restfs.auth.Access.current();
-        return ids().stream().filter(access::canSeeStorage).collect(java.util.stream.Collectors.toUnmodifiableSet());
-    }
-
-    public String visibleDefault() {
-        var id = io.restfs.auth.Access.current().defaultStorage(defaultStorageId());
-        return visibleIds().contains(id) ? id : null;
-    }
     public Map<String,List<String>> bucketMap() { return state.buckets; }
 
     public String resolve(String requested) {
         var snapshot = state;
         String id = requested == null ? io.restfs.auth.Access.current().defaultStorage(snapshot.primary) : requested;
+        if (id == null) throw ApiException.invalid("No writable default space");
         if (!snapshot.buckets.containsKey(id)) throw ApiException.invalid("Unknown or disabled storage instance");
         return id;
     }
@@ -140,11 +210,17 @@ public final class StorageRegistry {
             throw ApiException.conflict("Instance exists or has changed. Refresh and retry");
         if (old == null && state.entries.keySet().stream().anyMatch(i.storageId::equalsIgnoreCase))
             throw ApiException.conflict("Storage ID already exists");
-        return new Input(i.storageId, i.name.strip(), i.type, i.config.merge(i.type, old == null ? null : old.input.config),
-                version + 1);
+        var config = i.config.merge(i.type, old == null ? null : old.input.config);
+        if (i.type == StorageType.SMB && config.signingRequired() == null)
+            config = config.withSigning(old != null && Boolean.TRUE.equals(old.input.config.signingRequired()));
+        return new Input(i.storageId, i.name.strip(), i.type, config, version + 1);
     }
 
     private void checkRemovedBuckets(Input old, Input next) {
+        if (!old.config.sameLocation(old.type, next.config)) {
+            if (state.entries.get(old.storageId).provider != null || instances.referencedBucket(old.storageId, null) != null)
+                throw ApiException.conflict("New storage location requires a separate instance or an unused, disabled instance");
+        }
         var removed = new HashSet<>(old.config.buckets());
         removed.removeIf(key -> next.config.buckets().contains(key)
                 && old.config.folder(key).equals(next.config.folder(key)));
@@ -152,6 +228,22 @@ public final class StorageRegistry {
         String used = instances.referencedBucket(old.storageId, removed);
         if (used != null)
             throw ApiException.conflict("Storage space is referenced by files, upload sessions or applications");
+    }
+
+    List<String> smbShares(Input input) {
+        if (input.type != StorageType.SMB || input.config == null)
+            throw ApiException.invalid("SMB settings required");
+        // New instances can discover before naming the instance. Edits must pass the normal
+        // version and credential-destination checks before reusing a stored password.
+        var settings = input.version == null || input.version == 0 ? input.config : prepare(input).config;
+        return factory.smbShares(settings);
+    }
+
+    S3StorageProvider directTestClient(Input input) {
+        var prepared = prepare(input);
+        if (prepared.type != StorageType.S3 || prepared.config.downloadMode() != StorageFactory.DownloadMode.REDIRECT)
+            throw ApiException.invalid("Select S3 redirect mode first");
+        return (S3StorageProvider) factory.create(prepared.storageId, prepared.type, prepared.config);
     }
 
     void test(Input input) {
@@ -165,6 +257,8 @@ public final class StorageRegistry {
         var i = prepare(input);
         Entry old = state.entries.get(i.storageId);
         boolean enabled = old == null || old.provider != null;
+        if (old != null && enabled && !old.input.config.sameLocation(old.input.type, i.config))
+            throw ApiException.conflict("Disable the unused instance before changing its location");
         StorageProvider client = factory.create(i.storageId, i.type, i.config);
         try {
             factory.probe(client, i.config);
@@ -178,7 +272,7 @@ public final class StorageRegistry {
                     check(instances.configure(i.storageId, input.version, i.name, encrypted));
                 });
             }
-            replace(i, enabled ? new ManagedStorage(client, directories) : null);
+            replace(i, enabled ? new ManagedStorage(client, directories, i.storageId, slowThreshold) : null);
             if (enabled) client = null;
         } finally { if (client != null) client.close(); }
     }
@@ -199,9 +293,13 @@ public final class StorageRegistry {
         if (entry == null) throw ApiException.missing("Storage");
         var i = entry.input;
         if (version != i.version) throw ApiException.conflict("Storage changed, refresh and retry");
-        if (state.primary.equals(id)) throw ApiException.conflict("Choose another default storage first");
         var entries = new LinkedHashMap<>(state.entries);
         switch (action) {
+            case "clear-default" -> {
+                if (!id.equals(state.primary)) throw ApiException.conflict("System default changed");
+                check(instances.clearDefaultIfCurrent(id, version));
+                publish(null, entries);
+            }
             case "default" -> {
                 require(id);
                 tx.executeWithoutResult(status -> {
@@ -217,7 +315,7 @@ public final class StorageRegistry {
                 try {
                     if (enable) factory.probe(client, i.config);
                     check(instances.setEnabled(id, version, enable));
-                    replace(new Input(id, i.name, i.type, i.config, version + 1), enable ? new ManagedStorage(client, directories) : null);
+                    replace(new Input(id, i.name, i.type, i.config, version + 1), enable ? new ManagedStorage(client, directories, i.storageId, slowThreshold) : null);
                     client = null;
                 } finally { if (client != null) client.close(); }
             }
@@ -234,7 +332,9 @@ public final class StorageRegistry {
     }
 
     @PreDestroy
-    void close() {
-        if (state != null) state.entries.values().forEach(e -> { if (e.provider != null) e.provider.close(); });
+    synchronized void close() {
+        var old = state;
+        state = null;
+        if (old != null) old.entries.values().forEach(e -> { if (e.provider != null) e.provider.close(); });
     }
 }

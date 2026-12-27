@@ -19,7 +19,7 @@ class StorageExplorerTests {
         var registry = mock(StorageRegistry.class);
         var storage = mock(StorageProvider.class);
         var access = mock(FileAccessHandler.class);
-        var explorer = new StorageExplorer(registry, null, null, null, null, access);
+        var explorer = new StorageExplorer(registry, null, access, new PhysicalFiles());
         when(registry.require("s3")).thenReturn(storage);
         when(storage.type()).thenReturn(StorageType.S3);
         when(storage.browse("media", "folder", null, 100, false)).thenReturn(new StorageBrowser.Page(List.of(

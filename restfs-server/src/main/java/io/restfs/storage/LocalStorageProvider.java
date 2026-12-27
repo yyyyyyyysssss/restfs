@@ -60,6 +60,14 @@ public class LocalStorageProvider implements StorageProvider {
     }
 
     @Override public void change(Change c) {
+        changeInFolder(c, c.path());
+    }
+
+    @Override public void moveExternal(Change c, String targetFolder) {
+        changeInFolder(c, targetFolder);
+    }
+
+    private void changeInFolder(Change c, String targetFolder) {
         var source = external(c.bucket(), c.source());
         try {
             if (c.action() == Action.MKDIR) {
@@ -70,7 +78,7 @@ public class LocalStorageProvider implements StorageProvider {
             if (c.directory() ? !Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS)
                     : !Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) throw ApiException.missing("Entry");
             if (c.action() == Action.RMDIR) Files.delete(source);
-            else Files.move(source, external(c.bucket(), c.target()));
+            else Files.move(source, external(c.bucket(), new Destination(c.bucket(),targetFolder,c.newName()).path()));
         } catch (FileAlreadyExistsException ex) { throw ApiException.conflict("Name already exists"); }
         catch (DirectoryNotEmptyException ex) { throw ApiException.conflict("Folder is not empty"); }
         catch (IOException ex) { throw new StorageException(ex); }
@@ -95,16 +103,7 @@ public class LocalStorageProvider implements StorageProvider {
             if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) throw new StorageException("File unavailable");
             return file;
         }
-        String key = object.safeFilename();
-        Path bucket = root.resolve(folders.getOrDefault(object.bucket(), object.bucket()));
-        Path first = bucket.resolve(key.substring(0, 2));
-        Path second = first.resolve(key.substring(2, 4));
-        Path file = second.resolve(key);
-        if (Files.isSymbolicLink(bucket) || Files.isSymbolicLink(first)
-                || Files.isSymbolicLink(second) || Files.isSymbolicLink(file)) {
-            throw new StorageException("Symbolic links are not allowed in object paths");
-        }
-        return file;
+        return external(object.bucket(), object.localPath());
     }
 
     private Path staging(ObjectKey key) {
@@ -176,7 +175,7 @@ public class LocalStorageProvider implements StorageProvider {
     }
 
     @Override
-    public String writePart(ObjectKey key, String uploadId, int number, Supplier<InputStream> source, long size) {
+    public String writePart(ObjectKey key, String uploadId, int number, long offset, Supplier<InputStream> source, long size) {
         return storePart(key, Integer.toString(number), source, size);
     }
 
@@ -303,7 +302,7 @@ public class LocalStorageProvider implements StorageProvider {
         try (var entries = Files.newDirectoryStream(file.getParent(), original.safeFilename() + ".thumb-*")) {
             for (Path entry : entries) {
                 String name = entry.getFileName().toString();
-                if (names.contains(name)) delete(new ObjectKey(original.bucket(), name));
+                if (names.contains(name)) delete(original.sibling(name));
             }
         } catch (NoSuchFileException absent) {
             // Already removed.

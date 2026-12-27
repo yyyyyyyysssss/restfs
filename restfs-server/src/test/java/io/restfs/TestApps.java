@@ -19,12 +19,15 @@ final class TestApps {
                 MERGE INTO app (app_id, app_name, secret_ciphertext, permissions, max_size) KEY(app_id)
                 VALUES (?, ?, ?, 'UPLOAD,GRANT,READ,CHECK,SIGN,DELETE,PUBLIC,MONITOR',10737418240)
                 """, id, id, AppSecrets.encrypt(MASTER, id, SECRET));
-        db.update("DELETE FROM app_storage WHERE app_id=?", id);
+        db.update("DELETE FROM app_space WHERE app_id=?", id);
         int index = 0;
         var buckets = s3 ? "test-bucket,other-bucket,restfs,atlas,imtp" : "restfs,atlas,imtp,test-bucket,other-bucket";
         for (String storage : new String[]{"LOCAL","SFTP","S3"})
-            for (String bucket : buckets.split(","))
-                db.update("INSERT INTO app_storage VALUES (?,?,?,?,?)",id,storage,bucket,bucket,index++);
+            for (String bucket : buckets.split(",")) {
+                String code = index++ == 0 ? "default" : storage.toLowerCase() + "-" + bucket;
+                db.update("INSERT INTO app_space (app_id,storage_id,bucket_name,space_code) VALUES (?,?,?,?)",
+                        id, storage, bucket, code);
+            }
     }
 
     static String bearer(String id) {

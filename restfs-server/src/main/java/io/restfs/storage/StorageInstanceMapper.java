@@ -7,6 +7,12 @@ import java.util.Set;
 
 @Mapper
 public interface StorageInstanceMapper extends BaseMapper<StorageInstance> {
+    @Select("SELECT storage_id, version, enabled, is_default FROM storage_instance ORDER BY storage_id")
+    java.util.List<StorageInstance> versions();
+
+    @Update("UPDATE storage_instance SET is_default=false WHERE storage_id=#{id} AND version=#{version} AND is_default=true")
+    int clearDefaultIfCurrent(String id, long version);
+
     @Update("""
             UPDATE storage_instance SET name=#{name}, config_ciphertext=#{ciphertext}, version=version+1
             WHERE storage_id=#{id} AND version=#{version}
@@ -19,7 +25,7 @@ public interface StorageInstanceMapper extends BaseMapper<StorageInstance> {
     @Update("UPDATE storage_instance SET is_default=true WHERE storage_id=#{id} AND enabled=true AND version=#{version}")
     int setDefault(String id, long version);
 
-    @Update("UPDATE storage_instance SET enabled=#{enabled}, version=version+1 WHERE storage_id=#{id} AND version=#{version}")
+    @Update("UPDATE storage_instance SET is_default=CASE WHEN #{enabled} THEN is_default ELSE false END, enabled=#{enabled}, version=version+1 WHERE storage_id=#{id} AND version=#{version}")
     int setEnabled(String id, long version, boolean enabled);
 
     @Delete("DELETE FROM storage_instance WHERE storage_id=#{id} AND version=#{version}")

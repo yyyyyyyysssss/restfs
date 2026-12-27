@@ -27,6 +27,6 @@ public enum ThumbnailSize {
     }
 
     public ObjectKey key(ObjectKey source, ImageFormat format) {
-        return new ObjectKey(source.bucket(), source.key() + ".thumb-" + edge + "." + format.extension);
+        return source.sibling(source.key() + ".thumb-" + edge + "." + format.extension);
     }
 }

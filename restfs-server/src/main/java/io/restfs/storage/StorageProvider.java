@@ -1,6 +1,8 @@
 package io.restfs.storage;
 
 import java.io.InputStream;
+import java.net.URI;
+import java.time.Instant;
 import java.util.function.Supplier;
 import java.util.List;
 import java.util.Set;
@@ -16,11 +18,16 @@ public interface StorageProvider extends AutoCloseable, StorageBrowser {
     record Part(int number, String etag, long size) {
     }
 
-    record Metadata(String etag, long size, String contentType) {
+    record Metadata(String etag, long size, String contentType, boolean reliableValidator) {
+        public Metadata(String etag, long size, String contentType) { this(etag, size, contentType, true); }
         public Metadata(String etag, long size) { this(etag, size, null); }
     }
 
     StorageType type();
+
+    record Download(ObjectKey key, String contentType, String disposition, Instant expires) {}
+
+    default Optional<URI> redirect(Download download) { return Optional.empty(); }
 
     default int minimumPartSize() {
         return 1;
@@ -28,6 +35,15 @@ public interface StorageProvider extends AutoCloseable, StorageBrowser {
 
     /** Write an untracked file. Return false on a name conflict unless replacement was requested. */
     boolean createFile(Destination dest, InputStream data, long size, String contentType);
+
+    /** The caller owns this private staging file until the operation returns. */
+    default boolean createStagedFile(Destination dest, java.nio.file.Path file, long size, String contentType) {
+        try (var in = java.nio.file.Files.newInputStream(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            return createFile(dest, in, size, contentType);
+        } catch (java.io.IOException ex) {
+            throw new StorageException(ex);
+        }
+    }
 
     /** Single-object write. Reopen the source for each SDK retry. Return the unquoted ETag. */
     String upload(ObjectKey key, String contentType, Supplier<InputStream> data, long size);
@@ -38,7 +54,8 @@ public interface StorageProvider extends AutoCloseable, StorageBrowser {
 
     String initiate(ObjectKey key, String contentType);
 
-    String writePart(ObjectKey key, String uploadId, int number, Supplier<InputStream> data, long size);
+    /** Offset is based on the configured part size, including for a shorter final part. */
+    String writePart(ObjectKey key, String uploadId, int number, long offset, Supplier<InputStream> data, long size);
 
     default Optional<String> complete(ObjectKey key, String uploadId, List<Part> parts) {
         return complete(key, uploadId, parts, "application/octet-stream");
@@ -56,6 +73,11 @@ public interface StorageProvider extends AutoCloseable, StorageBrowser {
 
     InputStream open(ObjectKey key, long offset, long length);
 
+    /** Bind the first read to the version selected while evaluating HTTP preconditions. */
+    default InputStream openVersion(ObjectKey key, long offset, long length, String expected) {
+        throw new UnsupportedOperationException("Version-bound reads unavailable");
+    }
+
     /** Sequential consumer of the entire object. Range and header probes must use open instead. */
     default InputStream openSequential(ObjectKey key, long size) {
         return open(key, 0, size);
@@ -68,4 +90,14 @@ public interface StorageProvider extends AutoCloseable, StorageBrowser {
     void deleteWithVariants(ObjectKey original, Set<String> names);
 
     void delete(ObjectKey key);
+
+    /** Move within a bucket without replacing an existing destination. */
+    default void moveExternal(Change rename, String targetFolder) {
+        throw new UnsupportedOperationException();
+    }
+
+    /** Explicit recursive DAV operation, never exposed as browser RMDIR. */
+    default void deleteDavCollection(String bucket, String path) {
+        throw new UnsupportedOperationException();
+    }
 }

@@ -58,8 +58,12 @@ final class TokenVerifier {
                 String uploadId = c.getStringClaim("uploadId");
                 if (uploadId != null && (mode != Mode.MULTIPART || !uploadId.matches("[A-Za-z0-9_-]{22}"))) throw invalid();
                 if (!(c.getClaim("maxSize") instanceof Long limit) || limit <= 0) throw invalid();
+                if (c.getClaim("storageId") != null || c.getClaim("bucket") != null) throw invalid();
+                String space = c.getStringClaim("space");
+                if (space == null) space = "default";
+                if (!space.matches("[a-z][a-z0-9_-]{0,63}")) throw invalid();
                 grant = new Grant(DigestUtils.sha256Hex("grant " + id + ":" + jti), subject, mode,
-                        required(c, "bucket"), required(c, "storageId"), limit,
+                        space, limit,
                         c.getStringClaim("contentType"), uploadId,
                         c.getClaim("visibility") == null ? io.restfs.file.FileVisibility.PRIVATE
                                 : io.restfs.file.FileVisibility.valueOf(required(c, "visibility")), expires);

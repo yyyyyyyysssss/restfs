@@ -15,7 +15,7 @@ import static io.restfs.auth.AppRegistry.Permission.*;
 
 public final class Access {
     public enum Mode { SIMPLE, MULTIPART }
-    record Grant(String key, String subject, Mode mode, String bucket, String storage,
+    record Grant(String key, String subject, Mode mode, String space,
                  long maxSize, String contentType, String uploadId, FileVisibility visibility, Instant expires) {}
 
     private static final ThreadLocal<Access> CURRENT = new ThreadLocal<>();
@@ -24,13 +24,18 @@ public final class Access {
     static final Access GUEST = new Access(null, null);
     private final AppRegistry.Principal app;
     private final Grant grant;
+    private AppRegistry.Location selected;
     private String downloadId;
     private String downloadScope;
+    private Instant downloadExpiry;
 
-    void download(String id, String scope) {
+    public Instant downloadExpiry() { return downloadExpiry; }
+
+    void download(String id, String scope, Instant expiry) {
         permit(READ);
         permit(SIGN);
         if (id == null || scope == null) throw invalid();
+        downloadExpiry = expiry;
         downloadId = id;
         downloadScope = scope;
     }
@@ -42,7 +47,7 @@ public final class Access {
     }
 
     void checkRoute(Mode mode, boolean create) {
-        if (grant != null && (grant.mode() != mode || create && grant.uploadId() != null)) throw denied();
+        if (grant != null && (grant.mode() != mode || create && (grant.uploadId() != null || app.writable(grant.space()).isEmpty()))) throw denied();
     }
 
     Access(AppRegistry.Principal app, Grant grant) {
@@ -68,6 +73,10 @@ public final class Access {
 
     public String appId() { return app == null ? "legacy" : app.id(); }
     public String subject() { return grant == null ? null : grant.subject(); }
+    public String spaceCode() {
+        if (grant != null) return grant.space();
+        return selected == null ? "default" : selected.space();
+    }
     public Instant grantExpiry() { return grant == null ? null : grant.expires(); }
 
     public String requestKey(String key) {
@@ -76,16 +85,26 @@ public final class Access {
         return DigestUtils.sha256Hex(appId().equals("legacy") ? key : "app " + appId() + ":" + key);
     }
 
+    public void select(String space) {
+        if (app == null || space == null) return;
+        if (grant != null && !space.equals(grant.space())) throw denied();
+        selected = app.writable(space).orElseThrow(Access::denied);
+    }
+
+    // Resolve only for new writes and lookups. Sessions already carry their destination.
+    private AppRegistry.Location destination() {
+        return selected != null ? selected : app.writable(spaceCode()).orElseThrow(Access::denied);
+    }
+
     public String defaultStorage(String fallback) {
-        if (grant != null) return grant.storage();
-        return app == null ? fallback : app.locations().getFirst().storageId();
+        return app == null ? fallback : destination().storageId();
     }
 
     public String defaultBucket(String storage, String fallback) {
-        if (grant != null) return grant.bucket();
         if (app == null) return fallback;
-        return app.locations().stream().filter(l -> l.storageId().equals(storage))
-                .map(AppRegistry.Location::bucket).findFirst().orElseThrow(Access::denied);
+        var route = destination();
+        if (!route.storageId().equals(storage)) throw denied();
+        return route.bucket();
     }
 
     public FileVisibility defaultVisibility() {
@@ -93,9 +112,21 @@ public final class Access {
         return app == null ? FileVisibility.PRIVATE : app.visibility();
     }
 
-    public boolean canSeeStorage(String id) {
-        if (this == ADMIN || this == INTERNAL) return true;
-        return app != null && app.locations().stream().anyMatch(l -> l.storageId().equals(id)) && (grant == null || grant.storage().equals(id));
+    public record Spaces(String defaultSpace, java.util.List<String> spaces) {}
+
+    public Spaces spaces(java.util.Set<String> enabled) {
+        if (app == null) return new Spaces(null, java.util.List.of());
+        var writable = app.locations().stream()
+                .filter(l -> grant == null || l.space().equals(grant.space()))
+                .toList();
+        var names = writable.stream().filter(l -> enabled.contains(l.storageId()))
+                .map(AppRegistry.Location::space).toList();
+        String primary = names.contains("default") ? "default" : null;
+        return new Spaces(primary, names);
+    }
+
+    public String storageFor(String space) {
+        return app.writable(space).orElseThrow(Access::denied).storageId();
     }
 
     public void backend(String storage, String bucket) {
@@ -110,33 +141,37 @@ public final class Access {
             return;
         }
         if (!app.id().equals(file.getAppId())) throw ApiException.missing("File");
-        backend(file.getStorageId(), file.getBucketName());
     }
 
     public void upload(Mode mode, String storage, String bucket, long size, String type, FileVisibility visibility) {
         if (this == INTERNAL || this == ADMIN) return;
         backend(storage, bucket);
+        if (grant != null && (!storage.equals(destination().storageId()) || !bucket.equals(destination().bucket()))) throw denied();
+        constraints(mode, size, type, visibility);
+    }
+
+    private void constraints(Mode mode, long size, String type, FileVisibility visibility) {
         if (size > app.maxSize()) throw denied();
         if (visibility == FileVisibility.PUBLIC) {
             if (grant != null && grant.visibility() != FileVisibility.PUBLIC) throw denied();
             permit(PUBLIC);
         }
-        if (grant != null && (grant.mode() != mode || grant.visibility() != visibility || !grant.bucket().equals(bucket) || !grant.storage().equals(storage)
+        if (grant != null && (grant.mode() != mode || grant.visibility() != visibility
                 || size > grant.maxSize() || (grant.contentType() != null && !grant.contentType().equals(type)))) throw denied();
     }
 
     public void session(UploadSession task) {
-        session(task.getUploadId(), task.getAppId(), task.getSubject(), task.getRequestKey(), task.getStorageId(),
-                task.getBucketName(), task.getTotalSize(), task.getContentType(), task.getVisibility());
+        session(task.getUploadId(), task.getAppId(), task.getSubject(), task.getRequestKey(), task.getSpaceCode(), task.getTotalSize(), task.getContentType(), task.getVisibility());
     }
 
-    public void session(String id, String owner, String subject, String key, String storage,
-                        String bucket, long size, String type, FileVisibility visibility) {
+    public void session(String id, String owner, String subject, String key, String spaceCode,
+                        long size, String type, FileVisibility visibility) {
         if (this == INTERNAL || this == ADMIN) return;
         if (!appId().equals(owner) || grant != null && (!grant.key().equals(key)
                 || !Objects.equals(grant.subject(), subject)
                 || grant.uploadId() != null && !grant.uploadId().equals(id))) throw ApiException.missing("Upload");
-        upload(Mode.MULTIPART, storage, bucket, size, type, visibility);
+        if (grant != null && !grant.space().equals(spaceCode)) throw denied();
+        constraints(Mode.MULTIPART, size, type, visibility);
     }
 
     public String downloadToken(String id, String scope, Instant now, int seconds) {

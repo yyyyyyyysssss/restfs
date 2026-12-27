@@ -1,6 +1,7 @@
 package io.restfs.api;
 
 import io.restfs.access.FileAccessHandler;
+import io.restfs.auth.Access;
 import io.restfs.image.ThumbnailRequest;
 import io.restfs.image.ThumbnailService;
 import io.restfs.access.SignedUrlService;
@@ -22,7 +23,6 @@ import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
 import java.net.URI;
-import java.util.Set;
 
 @RestController
 @RequestMapping("/api/v1")
@@ -36,27 +36,29 @@ public class FileController {
 
     private final StorageRegistry registry;
 
-    public record StorageOptions(String defaultStorageId, Set<String> storageIds) {
-    }
-
     @GetMapping("/upload-capabilities")
-    public UploadService.Capabilities capabilities() {
+    public UploadService.Capabilities capabilities(@RequestParam(required=false) String space) {
+        Access.current().select(space);
         return uploads.capabilities();
     }
 
     @GetMapping("/storages")
-    public StorageOptions storages() {
-        return new StorageOptions(registry.visibleDefault(), registry.visibleIds());
+    public Access.Spaces storages() {
+        return Access.current().spaces(registry.ids());
     }
 
     @PostMapping(value = "/files", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<FileMetadata> upload(@RequestPart("file") MultipartFile file,
                                            @RequestHeader(value = "Idempotency-Key", required = false) String requestKey,
                                            @RequestHeader(value = "X-Checksum-SHA256", required = false) String checksum,
+                                           @RequestParam(required = false) String space,
                                            @RequestParam(required = false) String bucket,
                                            @RequestParam(required = false) String storageId,
                                            @RequestParam(required = false) FileVisibility visibility) {
-        var stored = uploads.simple(file, bucket, storageId, requestKey, checksum, visibility == null ? io.restfs.auth.Access.current().defaultVisibility() : visibility);
+        if (bucket != null || storageId != null) throw ApiException.invalid("Specify only space");
+        Access.current().select(space);
+        var stored = uploads.simple(file, null, null, requestKey, checksum, visibility == null ? Access.current().defaultVisibility() : visibility);
+        io.restfs.support.RequestLog.resource(stored.getFileId());
         return ResponseEntity.created(URI.create("/api/v1/files/" + stored.getFileId())).body(FileMetadata.from(stored, files));
     }
 
@@ -66,7 +68,7 @@ public class FileController {
     }
 
     public record Lookup(@NotNull @Pattern(regexp = "[a-f0-9]{64}") String checksum, @NotNull @PositiveOrZero Long size,
-                         String bucket, String storageId) {
+                         @Null String bucket, @Null String storageId, String space) {
     }
 
     public record Match(boolean found, String fileId) {
@@ -74,7 +76,8 @@ public class FileController {
 
     @PostMapping("/files/check")
     public Match check(@Valid @RequestBody Lookup input) {
-        return files.find(input.checksum(), input.size(), input.bucket(), input.storageId()).map(file -> new Match(true, file.getFileId()))
+        Access.current().select(input.space());
+        return files.find(input.checksum(), input.size(), null, null).map(file -> new Match(true, file.getFileId()))
                 .orElseGet(() -> new Match(false, null));
     }
 

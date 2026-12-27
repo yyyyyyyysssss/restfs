@@ -11,7 +11,7 @@
     <select id="referencedBucket" resultType="string">
         SELECT bucket_name FROM file_object <include refid="scope"/>
         UNION ALL SELECT bucket_name FROM upload_session <include refid="scope"/>
-        UNION ALL SELECT bucket_name FROM app_storage <include refid="scope"/>
+        UNION ALL SELECT bucket_name FROM app_space <include refid="scope"/>
         LIMIT 1
     </select>
 </mapper>

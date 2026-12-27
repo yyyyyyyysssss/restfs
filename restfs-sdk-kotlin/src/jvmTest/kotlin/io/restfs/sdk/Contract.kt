@@ -18,7 +18,7 @@ private val fileId = "f".repeat(22)
 private val uploadId = "u".repeat(22)
 private val config = ClientConfig("https://sdk.test", partSize = 3, multipartThreshold = 4)
 private val secret = ByteArray(32) { it.toByte() }
-private val file = """{"id":"$fileId","bucket":"b","storageId":"LOCAL","filename":"a.bin","size":7,"visibility":"PRIVATE","contentUrl":"/content","createdAt":"now"}"""
+private val file = """{"id":"$fileId","space":"default","filename":"a.bin","size":7,"visibility":"PRIVATE","contentUrl":"/content","createdAt":"now"}"""
 private val parts = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
 private val downloads = AtomicInteger()
 private val expiredParts = AtomicInteger()
@@ -51,7 +51,19 @@ private suspend fun MockRequestHandleScope.fixture(request: HttpRequestData): Ht
         append("Content-Type", "application/octet-stream")
         if (status == 206) append("Content-Range", contentRange ?: "bytes 3-6/7")
     })
+    if (request.url.host == "storage.test") {
+        check(bearer == null && request.headers["Range"] == "bytes=2-4")
+        check(request.url.encodedQuery == "sig=a%2Bb")
+        status = 206
+        contentRange = "bytes 2-4/7"
+        text = "cde"
+        return respondNow()
+    }
     check(request.url.host == "sdk.test")
+    if (path == "files/$fileId/content") {
+        check(bearer != null)
+        return respond("", HttpStatusCode.Found, headersOf("Location", "https://storage.test/o?sig=a%2Bb"))
+    }
     if (path.startsWith("signed/")) {
         check(bearer == null)
         verify(path.substringAfter('/'), "DOWNLOAD", "restfs-download")
@@ -83,7 +95,7 @@ private suspend fun MockRequestHandleScope.fixture(request: HttpRequestData): Ht
         check(request.body.contentLength == data.encodeToByteArray().size.toLong())
     }
     text = when {
-        path == "upload-capabilities" -> """{"maxFileSize":100,"maxSimpleUploadSize":3,"maxPartSize":3,"maxParts":10,"storages":[{"storageId":"LOCAL","minPartSize":1}]}"""
+        path == "upload-capabilities" -> """{"maxFileSize":100,"maxSimpleUploadSize":3,"maxPartSize":3,"maxParts":10,"defaultSpace":"default","spaces":[{"space":"default","minPartSize":1}]}"""
         path == "files" -> {
             check(data.contains("abc") && request.headers["X-Checksum-SHA256"] == sha256("abc".encodeToByteArray()))
             file.replace("\"size\":7", "\"size\":3")
@@ -109,7 +121,7 @@ private suspend fun MockRequestHandleScope.fixture(request: HttpRequestData): Ht
             val done = parts.size == 3
             val phase = if (done) "COMPLETED" else "UPLOADING"
             val uploaded = if (done) 7 else 3
-            """{"uploadId":"$uploadId","filename":"a.bin","bucket":"b","storageId":"LOCAL","status":"$phase","totalSize":7,"partSize":3,"totalParts":3,"uploadedBytes":$uploaded,"uploadedParts":$parts,"expiresAt":"later","file":${if (done && !deleted) file else "null"}}"""
+            """{"uploadId":"$uploadId","filename":"a.bin","space":"default","status":"$phase","totalSize":7,"partSize":3,"totalParts":3,"uploadedBytes":$uploaded,"uploadedParts":$parts,"expiresAt":"later","file":${if (done && !deleted) file else "null"}}"""
         }
         else -> error(path)
     }
@@ -129,6 +141,28 @@ fun main() = runBlocking {
     RestFsBackend(config, "imtp", encoded).use { backend ->
         check(backend.client.getFile(fileId).size == 7L)
         val key = LinkRequest(fileId)
+        val direct = ByteArrayOutputStream()
+        val privateClient = HttpClient(MockEngine {
+            check(it.headers["X-Private"] == "private")
+            fixture(it)
+        }) {
+            install(io.ktor.client.plugins.DefaultRequest) { header("X-Private", "private") }
+        }
+        val transport = Transport(config.copy(httpClient = privateClient)) {
+            HttpClient(MockEngine {
+                check(it.headers["X-Private"] == null)
+                fixture(it)
+            }) { configureRestFs() }
+        }
+        try {
+            transport.send("GET", "https://sdk.test/api/v1/files/$fileId/content",
+                mapOf("Authorization" to "Bearer app", "Range" to "bytes=2-4"), null,
+                Receiver({ check(it.status == 206) }) { bytes, count -> direct.write(bytes, 0, count) })
+        } finally {
+            transport.close()
+            privateClient.close()
+        }
+        check(direct.toString() == "cde")
         val thumb = backend.signedUrl(LinkRequest(fileId, ThumbnailSize.SMALL, ImageFormat.JPEG))
         check(thumb.url.endsWith("?thumbnail=small&format=jpg"))
         check(verify(thumb.url.substringAfter("/signed/").substringBefore('?'), "DOWNLOAD", "restfs-download").str("scope") == "SMALL-JPEG")
@@ -142,7 +176,7 @@ fun main() = runBlocking {
         var renewals = 0
         RestFsClient(config, uploadTokenProvider = { r ->
             if (r.uploadId != null) { check(r.grantId != null && r.uploadId == uploadId); renewals++ }
-            backend.createUploadGrant("user", "b", "LOCAL", r.mode, 10, r.grantId, r.uploadId)
+            backend.createUploadGrant("user", r.mode, 10, r.grantId, r.uploadId)
         }, signedUrlProvider = { refreshed++; backend.signedUrl(it) }).use { client ->
             check(runCatching { client.delete(fileId) }.isFailure)
             client.remember(key, backend.signedUrl(key))
@@ -177,11 +211,37 @@ fun main() = runBlocking {
     check(injected.engine.coroutineContext.job.isActive)
     injected.close()
     checkCapabilitiesAndVisibility(encoded)
+    checkLogicalSpace(encoded)
     checkRetryAndCancellation()
     checkPauseDuringRead()
     println("RestFS contract checks passed")
 }
 
+
+private suspend fun checkLogicalSpace(secret: String) {
+    val engine = MockEngine { req ->
+        when (req.url.encodedPath) {
+            "/api/v1/upload-capabilities" -> {
+                check(req.url.parameters["space"] == "media")
+                respond("""{"maxFileSize":100,"maxSimpleUploadSize":10,"maxPartSize":10,"maxParts":10,"spaces":[]}""")
+            }
+            "/api/v1/files" -> {
+                val fields = req.body.toByteArray().decodeToString()
+                check(fields.contains("\r\n\r\nmedia\r\n") && !fields.contains("storageId") && !fields.contains("bucket"))
+                respond(file)
+            }
+            else -> error("Unexpected request")
+        }
+    }
+    HttpClient(engine).use { injected ->
+        RestFsBackend(config.copy(httpClient = injected), "imtp", secret).use { backend ->
+            val grant = backend.createUploadGrant("user", mode = UploadMode.SIMPLE, maxSize = 10, space = "media")
+            val payload = Json.parseToJsonElement(Base64.getUrlDecoder().decode(grant.token.split('.')[1]).decodeToString()).jsonObject
+            check(payload["space"]?.jsonPrimitive?.content == "media" && "storageId" !in payload && "bucket" !in payload)
+            check(backend.client.upload(byteArrayOf(1), "a.bin", UploadOptions(space = "media")).id == fileId)
+        }
+    }
+}
 
 private suspend fun checkCapabilitiesAndVisibility(secret: String) {
     val fetched = AtomicInteger()
@@ -191,7 +251,7 @@ private suspend fun checkCapabilitiesAndVisibility(secret: String) {
             "/api/v1/upload-capabilities" -> {
                 fetched.incrementAndGet()
                 delay(10)
-                respond("""{"maxFileSize":100,"maxSimpleUploadSize":10,"maxPartSize":10,"maxParts":10,"defaultVisibility":"$visibility","storages":[]}""")
+                respond("""{"maxFileSize":100,"maxSimpleUploadSize":10,"maxPartSize":10,"maxParts":10,"defaultVisibility":"$visibility","spaces":[]}""")
             }
             "/api/v1/files" -> {
                 check(req.body.toByteArray().decodeToString().contains("\r\n\r\n$visibility\r\n"))
@@ -210,7 +270,7 @@ private suspend fun checkCapabilitiesAndVisibility(secret: String) {
             var grants = 0
             RestFsClient(cfg, uploadTokenProvider = { r ->
                 grants++
-                backend.createUploadGrant("user", "b", "LOCAL", r.mode, 100, visibility = visibility)
+                backend.createUploadGrant("user", r.mode, 100, visibility = visibility)
             }).use { client ->
                 for (name in listOf("a/b", "a\\b", "a\"b", "a".repeat(513), "  ", "a\n")) {
                     for (mode in UploadMode.entries)
@@ -273,7 +333,7 @@ private suspend fun checkPauseDuringRead() = coroutineScope {
     }
     HttpClient(MockEngine { req ->
         if (req.method == HttpMethod.Get)
-            respond("""{"maxFileSize":10,"maxSimpleUploadSize":3,"maxPartSize":3,"maxParts":10,"storages":[]}""")
+            respond("""{"maxFileSize":10,"maxSimpleUploadSize":3,"maxPartSize":3,"maxParts":10,"spaces":[]}""")
         else {
             sent.incrementAndGet()
             respond(file)

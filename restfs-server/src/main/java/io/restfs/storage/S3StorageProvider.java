@@ -20,6 +20,10 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.SocketException;
+import java.net.URI;
+import java.time.Duration;
+import java.time.Instant;
+import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import java.util.List;
 import java.util.Set;
 import java.util.Optional;
@@ -30,8 +34,40 @@ import java.util.function.Supplier;
 public class S3StorageProvider implements StorageProvider {
     private final S3Client client;
 
-    @Override
-    public void close() { client.close(); }
+    private final S3Presigner presigner;
+    private final int presignSeconds;
+    private final int previewCacheSeconds;
+
+    public S3StorageProvider(S3Client client) { this(client, null, 0, 0); }
+
+    @Override public void close() {
+        try { client.close(); } finally { if (presigner != null) presigner.close(); }
+    }
+
+    @Override public Optional<URI> redirect(Download download) {
+        if (presigner == null) return Optional.empty();
+        long seconds = presignSeconds;
+        if (download.expires() != null) {
+            // The presigner starts its own clock after request construction. Leave room for that delay.
+            long remaining = Duration.between(Instant.now(), download.expires()).toSeconds();
+            seconds = Math.min(seconds, remaining > 1 ? remaining - 1 : remaining);
+        }
+        if (seconds < 1) return Optional.empty();
+        var duration = Duration.ofSeconds(seconds);
+        var key = download.key();
+        // Absolute Expires prevents a late GET from starting a fresh cache lifetime.
+        boolean cache = download.disposition() == null && previewCacheSeconds > 0;
+        var until = Instant.now().plusSeconds(Math.min(seconds, previewCacheSeconds));
+        if (download.expires() != null && until.isAfter(download.expires())) until = download.expires();
+        var expires = cache ? until : null;
+        var signed = call("PresignGetObject", () -> presigner.presignGetObject(p -> p.signatureDuration(duration)
+                .getObjectRequest(g -> g.bucket(key.bucket()).key(key.readKey())
+                        .responseContentType(download.contentType()).responseContentDisposition(download.disposition())
+                        .responseCacheControl(cache ? "private, must-revalidate" : "no-store")
+                        .responseExpires(expires))));
+        if (download.expires() != null && signed.expiration().isAfter(download.expires())) return Optional.empty();
+        return Optional.of(signed.httpRequest().getUri());
+    }
 
     @Override public void change(Change c) {
         if (c.action() == Action.RENAME) throw ApiException.invalid("S3 cannot rename in place");
@@ -71,6 +107,22 @@ public class S3StorageProvider implements StorageProvider {
         return new Page(entries, result.nextContinuationToken());
     }
 
+    record ProbeObject(String bucket, String key, String version, String payload) {}
+
+    ProbeObject createProbe(String bucket) {
+        var key = ".restfs-probe/" + io.restfs.support.SecureRandomUtils.newObjectKey() + ".tmp";
+        var payload = io.restfs.support.SecureRandomUtils.newObjectKey();
+        var result = call("Create direct download probe", () -> client.putObject(b -> b.bucket(bucket)
+                .key(key).ifNoneMatch("*").contentType("application/octet-stream").cacheControl("no-store"),
+                RequestBody.fromString(payload)));
+        return new ProbeObject(bucket, key, result.versionId(), payload);
+    }
+
+    void deleteProbe(ProbeObject probe) {
+        call("Remove direct download probe", () -> client.deleteObject(b -> b.bucket(probe.bucket())
+                .key(probe.key()).versionId(probe.version())));
+    }
+
     void probe(String bucket) {
         call(() -> client.headBucket(b -> b.bucket(bucket)));
     }
@@ -99,12 +151,26 @@ public class S3StorageProvider implements StorageProvider {
 
     @Override
     public boolean createFile(Destination dest, InputStream data, long size, String contentType) {
+        return create(dest, RequestBody.fromInputStream(data, size), contentType);
+    }
+
+    @Override
+    public boolean createStagedFile(Destination dest, java.nio.file.Path file, long size, String contentType) {
+        // Signing and HTTP retries can require separate streams, even for a zero-byte placeholder.
+        var streams = ContentStreamProvider.fromInputStreamSupplier(() -> {
+            try { return java.nio.file.Files.newInputStream(file, java.nio.file.LinkOption.NOFOLLOW_LINKS); }
+            catch (IOException ex) { throw new StorageException(ex); }
+        });
+        return create(dest, RequestBody.fromContentProvider(streams, size, contentType), contentType);
+    }
+
+    private boolean create(Destination dest, RequestBody body, String contentType) {
         return call(() -> {
             try {
                 client.putObject(b -> {
                     b.bucket(dest.bucket()).key(dest.path()).contentType(contentType);
                     if (!dest.replace()) b.ifNoneMatch("*");
-                }, RequestBody.fromInputStream(data, size));
+                }, body);
                 return true;
             } catch (S3Exception e) {
                 if (e.statusCode() == 412) return false;
@@ -116,23 +182,23 @@ public class S3StorageProvider implements StorageProvider {
     @Override
     public String upload(ObjectKey key, String contentType, Supplier<InputStream> data, long size) {
         var body = RequestBody.fromContentProvider(ContentStreamProvider.fromInputStreamSupplier(data), size, contentType);
-        var result = call(() -> client.putObject(b -> b.bucket(key.bucket()).key(key.key())
+        var result = call(() -> client.putObject(b -> b.bucket(key.bucket()).key(key.readKey())
                 .contentType(contentType).contentLength(size), body));
         return result.eTag().replace("\"", "");
     }
 
     @Override
     public String initiate(ObjectKey key, String contentType) {
-        return call(() -> client.createMultipartUpload(b -> b.bucket(key.bucket()).key(key.key())
+        return call(() -> client.createMultipartUpload(b -> b.bucket(key.bucket()).key(key.readKey())
                 .contentType(contentType)).uploadId());
     }
 
     @Override
-    public String writePart(ObjectKey key, String uploadId, int number, Supplier<InputStream> data, long size) {
+    public String writePart(ObjectKey key, String uploadId, int number, long offset, Supplier<InputStream> data, long size) {
         var body = RequestBody.fromContentProvider(ContentStreamProvider.fromInputStreamSupplier(data),
                 size, "application/octet-stream");
         // Keep the backend's exact ETag for CompleteMultipartUpload, including quotes.
-        return call(() -> client.uploadPart(b -> b.bucket(key.bucket()).key(key.key())
+        return call(() -> client.uploadPart(b -> b.bucket(key.bucket()).key(key.readKey())
                 .uploadId(uploadId).partNumber(number).contentLength(size), body).eTag());
     }
 
@@ -140,7 +206,7 @@ public class S3StorageProvider implements StorageProvider {
     public Optional<String> complete(ObjectKey key, String uploadId, List<Part> parts, String contentType) {
         var ordered = parts.stream().map(p -> CompletedPart.builder()
                 .partNumber(p.number()).eTag(p.etag()).build()).toList();
-        call(() -> client.completeMultipartUpload(b -> b.bucket(key.bucket()).key(key.key())
+        call(() -> client.completeMultipartUpload(b -> b.bucket(key.bucket()).key(key.readKey())
                 .uploadId(uploadId).multipartUpload(m -> m.parts(ordered))));
         return Optional.empty();
     }
@@ -149,7 +215,7 @@ public class S3StorageProvider implements StorageProvider {
     public void abort(ObjectKey key, String uploadId) {
         call(() -> {
             try {
-                client.abortMultipartUpload(b -> b.bucket(key.bucket()).key(key.key()).uploadId(uploadId));
+                client.abortMultipartUpload(b -> b.bucket(key.bucket()).key(key.readKey()).uploadId(uploadId));
             } catch (NoSuchUploadException alreadyRemoved) {
                 // The previous abort may have succeeded before the session was updated.
             }
@@ -192,7 +258,8 @@ public class S3StorageProvider implements StorageProvider {
                 .key(key.readKey()).range(range).ifMatch(etag)));
         var meta = stream.response();
         // A proxy returning the entire object for a seek would otherwise silently serve byte zero.
-        if ((meta.contentRange() != null && !RangeInputStream.matches(meta.contentRange(), start, start + length - 1))
+        if ((etag != null && !etag.equals(meta.eTag()))
+                || (meta.contentRange() != null && !RangeInputStream.matches(meta.contentRange(), start, start + length - 1))
                 || (meta.contentRange() == null && start != 0)
                 || (meta.contentLength() != null && meta.contentLength() != length)) {
             stream.abort();
@@ -203,6 +270,10 @@ public class S3StorageProvider implements StorageProvider {
 
     @Override
     public InputStream open(ObjectKey key, long offset, long length) {
+        return openVersion(key, offset, length, null);
+    }
+
+    @Override public InputStream openVersion(ObjectKey key, long offset, long length, String expected) {
         long end = RangeInputStream.endExclusive(offset, length);
         if (length == 0) return InputStream.nullInputStream();
         // Browsers often request bytes=0- and then seek after reading just the MP4 header.
@@ -219,10 +290,10 @@ public class S3StorageProvider implements StorageProvider {
 
             private ResponseInputStream<GetObjectResponse> firstRequest() {
                 try {
-                    return getRange(key, offset, limit - offset, null);
+                    return getRange(key, offset, limit - offset, expected == null ? null : "\"" + expected + "\"");
                 } catch (StorageException failure) {
                     // Never discard a potentially large prefix to emulate a nonzero seek.
-                    if (offset != 0 || !(failure.getCause() instanceof SdkClientException sdk)
+                    if (expected != null || offset != 0 || !(failure.getCause() instanceof SdkClientException sdk)
                             || !(sdk.getCause() instanceof SocketException socket)
                             || !"Connection reset".equalsIgnoreCase(socket.getMessage())) throw failure;
                     log.warn("S3 GetObject bytes=0-{} reset after {} attempts, trying GET without Range",
@@ -269,7 +340,7 @@ public class S3StorageProvider implements StorageProvider {
 
     @Override
     public Metadata put(ObjectKey key, String contentType, byte[] bytes) {
-        var result = call(() -> client.putObject(b -> b.bucket(key.bucket()).key(key.key()).contentType(contentType),
+        var result = call(() -> client.putObject(b -> b.bucket(key.bucket()).key(key.readKey()).contentType(contentType),
                 RequestBody.fromBytes(bytes)));
         return new Metadata(result.eTag().replace("\"", ""), bytes.length);
     }
@@ -277,23 +348,24 @@ public class S3StorageProvider implements StorageProvider {
     @Override
     public void deleteWithVariants(ObjectKey original, Set<String> names) {
         call("DeleteObject with thumbnails", () -> {
+            var variants = names.stream().map(name -> original.sibling(name).readKey()).collect(java.util.stream.Collectors.toSet());
             var found = new java.util.HashSet<String>();
             try {
                 var pages = client.listObjectsV2Paginator(b -> b.bucket(original.bucket())
-                        .prefix(original.key() + ".thumb-"));
+                        .prefix(original.readKey() + ".thumb-"));
                 for (var item : pages.contents()) {
-                    if (names.contains(item.key())) found.add(item.key());
+                    if (variants.contains(item.key())) found.add(item.key());
                 }
             } catch (S3Exception ex) {
                 if (ex.statusCode() != 403 && ex.statusCode() != 501) throw ex;
                 // Some accounts have DeleteObject but no ListBucket permission.
-                found.addAll(names);
+                found.addAll(variants);
             }
             if (found.isEmpty()) {
                 delete(original);
                 return null;
             }
-            found.add(original.key());
+            found.add(original.readKey());
             try {
                 deleteBatch(original.bucket(), found);
             } catch (S3Exception ex) {
@@ -328,7 +400,7 @@ public class S3StorageProvider implements StorageProvider {
                 if (key.externalPath() != null) throw ex;
                 log.warn("S3 DeleteObject failed ({}), retrying via DeleteObjects", ex.getClass().getSimpleName());
                 try {
-                    deleteBatch(key.bucket(), Set.of(key.key()));
+                    deleteBatch(key.bucket(), Set.of(key.readKey()));
                 } catch (SdkClientException retry) {
                     // A lost response does not tell us whether the object was removed.
                     retry.addSuppressed(ex);

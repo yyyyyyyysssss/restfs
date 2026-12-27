@@ -1,5 +1,6 @@
 package io.restfs.upload;
 
+import io.restfs.support.JobLog;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import io.restfs.storage.Buckets;
 import io.restfs.storage.StorageRegistry;
@@ -32,6 +33,7 @@ public class UploadRecoveryJob {
     @Scheduled(fixedRateString = "${restfs.recovery.interval:30s}", initialDelayString = "${restfs.recovery.interval:30s}")
     public void run() {
         if (maintenance.stopping() || !running.tryLock()) return;
+        var job = new JobLog("recovery");
         try {
             var now = LocalDateTime.now(ZoneOffset.UTC);
             for (var state : new UploadStatus[]{MERGING, RECOVERING, UPLOADING}) {
@@ -50,15 +52,17 @@ public class UploadRecoveryJob {
                 for (var task : sessions.selectList(query.last("LIMIT " + batch))) {
                     if (maintenance.stopping()) return;
                     String id = task.getUploadId();
+                    job.processed(1);
                     maintenance.count("recovery", "submitted");
                     merges.submit(id, () -> uploads.complete(id));
                 }
             }
         } catch (RuntimeException ex) {
             maintenance.count("recovery", "error");
-            throw ex;
+            job.failure(ex, true);
         } finally {
             running.unlock();
+            job.close();
         }
     }
 }

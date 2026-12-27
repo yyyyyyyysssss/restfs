@@ -10,7 +10,7 @@ data class ClientConfig @JvmOverloads constructor(
     val endpoint: String, val partSize: Int = 8 shl 20, val multipartThreshold: Long = 16L shl 20,
     val parallelism: Int = 4, val globalParallelism: Int = 16, val maxRetries: Int = 3,
     val connectTimeoutMs: Int = 5000, val responseTimeoutMs: Int = 60000, val mergeTimeoutMs: Long = 600000,
-    val defaultBucket: String? = null, val defaultStorageId: String? = null,
+    val defaultSpace: String? = null,
     val httpClient: io.ktor.client.HttpClient? = null, val capabilitiesTtlMs: Long = 300_000,
     val onRetry: ((RetryEvent) -> Unit)? = null
 ) {
@@ -66,17 +66,16 @@ class RestFsClient internal constructor(
 
     suspend fun storages(): StorageOptions {
         val json = http.request(trusted(), "GET", "/storages")
-        return StorageOptions(json.opt("defaultStorageId"), json.getValue("storageIds").jsonArray.map { it.jsonPrimitive.content }.toSet())
+        return StorageOptions(json.opt("defaultSpace"), json.getValue("spaces").jsonArray.map { it.jsonPrimitive.content })
     }
-    suspend fun capabilities(forceRefresh: Boolean = false) =
-        http.capabilities(trusted(), null, forceRefresh)
+    suspend fun capabilities(forceRefresh: Boolean = false, space: String? = config.defaultSpace) =
+        http.capabilities(trusted(), null, forceRefresh, space)
     suspend fun getFile(fileId: String) = http.request(trusted(), "GET", "/files/" + id(fileId)).file()
     suspend fun delete(fileId: String) { http.request(trusted(), "DELETE", "/files/" + id(fileId)) }
-    suspend fun check(checksum: String, size: Long, bucket: String? = config.defaultBucket,
-                      storageId: String? = config.defaultStorageId): FileMatch {
+    suspend fun check(checksum: String, size: Long, space: String? = config.defaultSpace): FileMatch {
         val json = http.request(trusted(), "POST", "/files/check", buildJsonObject {
             put("checksum", checksum); put("size", size)
-            bucket?.let { put("bucket", it) }; storageId?.let { put("storageId", it) }
+            space?.let { put("space", it) }
         }.body())
         return FileMatch(json.str("found").toBooleanStrict(), json.opt("fileId"))
     }

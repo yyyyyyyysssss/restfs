@@ -62,6 +62,7 @@ public class ThumbnailService {
         var metadata = result.metadata();
 
         var view = new FileObject();
+        view.setAppId(file.getAppId());
         view.setStorageId(file.getStorageId());
         view.setBucketName(key.bucket());
         view.setObjectKey(key.key());

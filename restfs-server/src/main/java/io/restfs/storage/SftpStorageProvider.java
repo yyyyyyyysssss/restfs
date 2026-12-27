@@ -210,6 +210,14 @@ public class SftpStorageProvider extends StagedStorageProvider {
     }
 
     @Override public void change(Change c) {
+        changeInFolder(c, c.path());
+    }
+
+    @Override public void moveExternal(Change c, String targetFolder) {
+        changeInFolder(c, targetFolder);
+    }
+
+    private void changeInFolder(Change c, String targetFolder) {
         try {
             execute(sftp -> {
                 if (c.action() == Action.MKDIR) {
@@ -218,7 +226,7 @@ public class SftpStorageProvider extends StagedStorageProvider {
                 } else {
                     String source = external(sftp, c.bucket(), c.source(), c.directory());
                     if (c.action() == Action.RMDIR) sftp.rmdir(source);
-                    else sftp.rename(source, external(sftp, c.bucket(), c.path(), true) + "/" + c.newName());
+                    else sftp.rename(source, external(sftp, c.bucket(), targetFolder, true) + "/" + c.newName());
                 }
                 return null;
             });
@@ -253,8 +261,7 @@ public class SftpStorageProvider extends StagedStorageProvider {
     }
 
     private String path(ObjectKey key) {
-        String name = key.safeFilename();
-        return folder(key.bucket()) + "/" + name.substring(0, 2) + "/" + name.substring(2, 4) + "/" + name;
+        return folder(key.bucket()) + "/" + key.managedPath();
     }
 
     private static boolean missing(SftpException ex) {
@@ -367,8 +374,8 @@ public class SftpStorageProvider extends StagedStorageProvider {
 
     // Pre-staging uploads have the object key as their ID and parts on the SFTP server.
     @Override
-    public String writePart(ObjectKey key, String uploadId, int number, Supplier<InputStream> data, long size) {
-        if (!key.key().equals(uploadId)) return super.writePart(key, uploadId, number, data, size);
+    public String writePart(ObjectKey key, String uploadId, int number, long offset, Supplier<InputStream> data, long size) {
+        if (!key.key().equals(uploadId)) return super.writePart(key, uploadId, number, offset, data, size);
         return execute(sftp -> {
             // Lease retries write separate files. Only the committed receipt participates in the merge.
             String tag = SecureRandomUtils.newObjectKey();
@@ -560,7 +567,7 @@ public class SftpStorageProvider extends StagedStorageProvider {
                 found.clear();
                 found.addAll(names);
             }
-            for (String name : found) remove(sftp, path(new ObjectKey(original.bucket(), name)));
+            for (String name : found) remove(sftp, path(original.sibling(name)));
             remove(sftp, file);
             return null;
         });

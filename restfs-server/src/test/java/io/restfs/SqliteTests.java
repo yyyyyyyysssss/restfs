@@ -32,6 +32,10 @@ import static org.mockito.Mockito.*;
 class SqliteTests {
     @TempDir static Path root;
 
+    @Test void storagePollingIsOffByDefault(@Autowired org.springframework.context.ApplicationContext context) {
+        assertFalse(context.containsBean("storageRefreshJob"));
+    }
+
     @DynamicPropertySource
     static void paths(DynamicPropertyRegistry props) {
         props.add("RESTFS_SQLITE_PATH", () -> root.resolve("test.db").toString());
@@ -88,6 +92,7 @@ class SqliteTests {
         var registry = mock(StorageRegistry.class);
         var storage = mock(StorageProvider.class);
         var buckets = mock(Buckets.class);
+        when(registry.bucketMap()).thenReturn(java.util.Map.of(file.getStorageId(), java.util.List.of(file.getBucketName())));
         when(registry.ids()).thenReturn(java.util.Set.of(file.getStorageId()));
         when(registry.require(file.getStorageId())).thenReturn(storage);
         when(buckets.names()).thenReturn(java.util.Set.of(file.getBucketName()));
