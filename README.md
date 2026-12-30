@@ -6,8 +6,11 @@
 </picture>
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-6556ec)](LICENSE)
-[![Docker Compose](https://img.shields.io/badge/Docker-Compose-1677e8)](deploy/DEPLOY.md)
+[![Docker Hub](https://img.shields.io/docker/v/ys0921/restfs?label=Docker%20Hub&color=1677e8&sort=semver)](https://hub.docker.com/r/ys0921/restfs)
+[![GitHub Release](https://img.shields.io/github/v/release/yyyyyyyysssss/restfs?label=Release&color=087f76)](https://github.com/yyyyyyyysssss/restfs/releases)
 [![SDK](https://img.shields.io/badge/SDK-TypeScript_%C2%B7_Kotlin-087f76)](#接入应用)
+
+**中文** · [English](README.en.md)
 
 **RestFS 是一款可自托管的文件服务，内置 Web 控制台、WebDAV 服务端和多端 SDK。**<br/>
 业务后端负责授权，浏览器或 App 把文件直接传给 RestFS。
@@ -66,7 +69,32 @@ const video = await client.upload(file, { space: 'media' })
 
 ## 快速启动
 
-准备好 Git、Docker Engine 和 Docker Compose v2.20+。默认拉取 `ys0921/restfs:latest` 镜像，使用 SQLite 和本地磁盘，无需准备外部数据库或配置 `.env`（如需从源码本地构建，可追加 `--build`）。
+默认使用 SQLite 和本地磁盘，无需准备外部数据库或配置 `.env`。以下三种方式任选其一即可在 1 分钟内启动：
+
+### 方式一：Docker 一行启动（支持 AMD64 / ARM64）
+
+```bash
+docker run -d --name restfs --restart unless-stopped \
+  -p 127.0.0.1:7378:7378 \
+  -v restfs_objects:/data/objects \
+  -v restfs_state:/data/state \
+  ys0921/restfs:latest
+
+docker exec restfs cat /data/state/admin-token
+```
+
+### 方式二：免 JDK 单机便携包（Windows / Linux）
+
+前往 [GitHub Releases](https://github.com/yyyyyyyysssss/restfs/releases/latest) 下载对应平台压缩包（`windows-x64.zip`、`linux-x64.tar.gz` 或 `linux-arm64.tar.gz`），解压后直接运行：
+
+- **Windows**：双击 `restfs.exe`（或在终端执行 `.\restfs.exe`）
+- **Linux**：执行 `./bin/restfs`
+
+首次启动会自动初始化 SQLite 数据库并在终端打印控制台地址与 `data/state/admin-token` 路径。需要连接外部 MySQL 时，复制 `config/restfs.env.example` 为 `config/restfs.env` 修改即可。
+
+### 方式三：Docker Compose
+
+准备好 Git、Docker Engine 和 Docker Compose v2.20+，默认拉取 `ys0921/restfs:latest` 镜像（如需从源码本地构建，可追加 `--build`）。
 
 ```bash
 git clone https://github.com/yyyyyyyysssss/restfs.git
