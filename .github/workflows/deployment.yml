@@ -37,7 +37,7 @@ jobs:
       - name: Check SQLite startup, console, file logs and persisted secrets
         run: |
           docker compose up -d --build --wait --wait-timeout 180
-          curl -fsS http://127.0.0.1:7378/console/ | grep -qi '<html'
+          curl -fsSL http://127.0.0.1:7378/console/ | grep -qi '<html'
           files='sha256sum /data/state/master-key /data/state/admin-token'
           before=$(docker compose exec -T restfs sh -c "$files")
           RESTFS_LOG_FILE_ENABLED=true docker compose up -d --force-recreate --wait --wait-timeout 180
