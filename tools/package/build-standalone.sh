@@ -29,7 +29,7 @@ rm -rf "$WORK_DIR"
 mkdir -p "$INPUT_DIR" "$APP_IMAGE_DEST" "$OUTPUT_DIR"
 cp "$JAR_PATH" "$INPUT_DIR/restfs.jar"
 
-MODULES="java.base,java.desktop,java.instrument,java.logging,java.management,java.naming,java.net.http,java.rmi,java.scripting,java.security.jgss,java.security.sasl,java.sql,java.xml,jdk.crypto.ec,jdk.management,jdk.unsupported,jdk.zipfs"
+MODULES="java.base,java.desktop,java.instrument,java.logging,java.management,java.naming,java.net.http,java.prefs,java.rmi,java.scripting,java.security.jgss,java.security.sasl,java.sql,java.sql.rowset,java.xml,jdk.charsets,jdk.crypto.ec,jdk.jfr,jdk.management,jdk.net,jdk.unsupported,jdk.zipfs"
 
 echo "Running jlink..."
 jlink \

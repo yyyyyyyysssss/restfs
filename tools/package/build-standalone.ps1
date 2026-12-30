@@ -1,4 +1,4 @@
-﻿param(
+param(
     [Parameter(Mandatory = $true)]
     [string]$JarPath,
     [string]$Version = "0.1.0",
@@ -35,14 +35,19 @@ $Modules = @(
     "java.management",
     "java.naming",
     "java.net.http",
+    "java.prefs",
     "java.rmi",
     "java.scripting",
     "java.security.jgss",
     "java.security.sasl",
     "java.sql",
+    "java.sql.rowset",
     "java.xml",
+    "jdk.charsets",
     "jdk.crypto.ec",
+    "jdk.jfr",
     "jdk.management",
+    "jdk.net",
     "jdk.unsupported",
     "jdk.zipfs"
 ) -join ","
