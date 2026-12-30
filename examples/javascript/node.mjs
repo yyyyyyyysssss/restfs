@@ -1,4 +1,4 @@
-import { NodeRestFsClient } from '@restfs/sdk/node';
+import { NodeRestFsClient } from '@ys0921/restfs-sdk/node';
 import { openAsBlob } from 'node:fs';
 import { basename } from 'node:path';
 

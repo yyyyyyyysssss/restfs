@@ -1,4 +1,4 @@
-import { RestFsClient } from '@restfs/sdk';
+import { RestFsClient } from '@ys0921/restfs-sdk';
 
 export function createUploader(endpoint: string, userId: string) {
   return new RestFsClient({

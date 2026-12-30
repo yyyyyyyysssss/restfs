@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync } from 'n
 import { createServer } from 'node:net'
 import { resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { NodeRestFsClient } from '@restfs/sdk/node'
+import { NodeRestFsClient } from '@ys0921/restfs-sdk/node'
 
 // Never reuse the developer's data, credentials, external config, or running service.
 export async function startServer() {

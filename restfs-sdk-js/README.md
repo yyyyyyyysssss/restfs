@@ -1,11 +1,11 @@
-# @restfs/sdk
+# @ys0921/restfs-sdk
 
 [RestFS](https://github.com/yyyyyyyysssss/restfs) v1 JavaScript / TypeScript SDK，支持浏览器直传（分片、暂停、断点续传、SHA-256 秒传）与 Node.js 服务端本地签名。
 
 ## 安装
 
 ```bash
-npm install @restfs/sdk
+npm install @ys0921/restfs-sdk
 ```
 
 要求 Node.js >= 20（浏览器端支持现代 ESM 与 Web Worker 环境）。
@@ -21,7 +21,7 @@ npm install @restfs/sdk
 业务后端负责鉴权并签发临时 `UploadGrant`，浏览器直接将文件上传到 RestFS，无需暴露 `appSecret`。
 
 ```ts
-import { RestFsClient } from '@restfs/sdk';
+import { RestFsClient } from '@ys0921/restfs-sdk';
 
 const client = new RestFsClient({
   endpoint: 'https://files.example.com',
@@ -65,10 +65,10 @@ const stored = await client.resumeUpload(pending[0].uploadId, file);
 
 ## Node.js 服务端（本地签名与直传）
 
-使用 `@restfs/sdk/node` 提供的 `NodeRestFsClient`，仅在可信后端保管 `appId` 和 `appSecret`。
+使用 `@ys0921/restfs-sdk/node` 提供的 `NodeRestFsClient`，仅在可信后端保管 `appId` 和 `appSecret`。
 
 ```ts
-import { NodeRestFsClient } from '@restfs/sdk/node';
+import { NodeRestFsClient } from '@ys0921/restfs-sdk/node';
 import { openAsBlob } from 'node:fs';
 import { basename } from 'node:path';
 

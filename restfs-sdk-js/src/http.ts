@@ -96,6 +96,33 @@ async function download(url: string, headers: Record<string,string>, signal?: Ab
     headers:range ? {Range:range} : {}});
 }
 
+function withTimeout(ms: number, signal?: AbortSignal): { signal: AbortSignal; cleanup(): void } {
+  if (typeof AbortSignal.any === 'function' && typeof AbortSignal.timeout === 'function') {
+    const timeout = AbortSignal.timeout(ms);
+    return { signal: signal ? AbortSignal.any([signal, timeout]) : timeout, cleanup() {} };
+  }
+  const controller = new AbortController();
+  if (signal?.aborted) {
+    controller.abort(signal.reason);
+    return { signal: controller.signal, cleanup() {} };
+  }
+  const onAbort = () => controller.abort(signal!.reason);
+  signal?.addEventListener('abort', onAbort, { once: true });
+  const timer = setTimeout(() => {
+    const err = typeof DOMException !== 'undefined'
+      ? new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+      : Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+    controller.abort(err);
+  }, ms);
+  return {
+    signal: controller.signal,
+    cleanup() {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    },
+  };
+}
+
 export class Http {
   constructor(private base: string, private retries: number, private timeout: number) {}
   async request<T>(method: string, path: string, token: (stale?:string) => Promise<string>,
@@ -115,12 +142,16 @@ export class Http {
         if (form && typeof XMLHttpRequest !== 'undefined') {
           res = await upload(url, method, headers, tx, deadline);
         } else {
-          const timeout = AbortSignal.timeout(deadline);
-          const signal = tx.raw ? tx.signal : tx.signal ? AbortSignal.any([tx.signal, timeout]) : timeout;
-          if (tx.raw && method === 'GET') res = await download(url, headers, signal);
-          else res = await fetch(url, {method, headers, signal, redirect:'error',
-            credentials:'omit', referrerPolicy:'no-referrer',
-            body: form ? tx.body as FormData : tx.body ? JSON.stringify(tx.body) : undefined});
+          const timed = tx.raw ? undefined : withTimeout(deadline, tx.signal);
+          const signal = tx.raw ? tx.signal : timed!.signal;
+          try {
+            if (tx.raw && method === 'GET') res = await download(url, headers, signal);
+            else res = await fetch(url, {method, headers, signal, redirect:'error',
+              credentials:'omit', referrerPolicy:'no-referrer',
+              body: form ? tx.body as FormData : tx.body ? JSON.stringify(tx.body) : undefined});
+          } finally {
+            timed?.cleanup();
+          }
         }
         if (res.ok) {
           if (tx.raw) return res as T;

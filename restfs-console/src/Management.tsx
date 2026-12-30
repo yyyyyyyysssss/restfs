@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import type { Session } from '@restfs/sdk'
+import type { Session } from '@ys0921/restfs-sdk'
 import { ResourceButton } from './Resources'
 import { FileSummary, Group, Properties, SidePanel } from './SidePanel'
 import { useRef, useState } from 'react'

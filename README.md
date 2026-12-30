@@ -112,7 +112,7 @@ sequenceDiagram
 
 ```bash
 npm ci
-npm run build -w @restfs/sdk
+npm run build -w @ys0921/restfs-sdk
 ```
 
 在 Bash 中输入刚创建的应用凭证。以下示例向默认存储上传一个小文本文件，并输出文件 ID。
@@ -122,7 +122,7 @@ read -r -p 'AppId: ' RESTFS_APP_ID
 read -rs -p 'AppSecret: ' RESTFS_APP_SECRET
 echo
 RESTFS_APP_ID="$RESTFS_APP_ID" RESTFS_APP_SECRET="$RESTFS_APP_SECRET" node --input-type=module <<'JS'
-import { NodeRestFsClient } from '@restfs/sdk/node'
+import { NodeRestFsClient } from '@ys0921/restfs-sdk/node'
 
 const client = new NodeRestFsClient({
   endpoint: 'http://127.0.0.1:7378',

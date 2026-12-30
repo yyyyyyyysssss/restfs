@@ -1,7 +1,7 @@
 import test from 'node:test';
 import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
-import { RestFsClient, UploadMeter, uploadPlan, transferTimeout } from '../dist/index.js';
+import { RestFsClient, UploadMeter, uploadPlan, transferTimeout, fullHash } from '../dist/index.js';
 import { NodeRestFsClient } from '../dist/node.js';
 import { Http } from '../dist/http.js';
 
@@ -233,4 +233,45 @@ test('logical grants, lookups and multipart uploads do not require physical coor
   await client.check('a'.repeat(64),2,'media');
   assert.equal((await client.startUpload(new File(['ab'],'sample'),{mode:'MULTIPART',space:'media'}).result).id,'done');
   assert.deepEqual(calls,['/files/check','/upload-capabilities?space=media','/uploads']);
+});
+
+test('fullHash falls back to main thread when Worker fails to construct or run', async t => {
+  const file = new File(['hello'], 'hello.txt');
+  const expected = await fullHash(file);
+  const original = globalThis.Worker;
+  t.after(() => { globalThis.Worker = original; });
+  globalThis.Worker = class {
+    constructor() { throw new Error('CSP blocked'); }
+  };
+  assert.equal(await fullHash(file), expected);
+  let terminated = false;
+  globalThis.Worker = class {
+    postMessage() { queueMicrotask(() => this.onerror?.()); }
+    terminate() { terminated = true; }
+  };
+  assert.equal(await fullHash(file), expected);
+  assert.equal(terminated, true);
+});
+
+test('Http timeout fallback works when AbortSignal.any is unavailable', async t => {
+  const originalAny = AbortSignal.any;
+  t.after(() => { AbortSignal.any = originalAny; });
+  AbortSignal.any = undefined;
+  const ac = new AbortController();
+  t.mock.method(globalThis, 'fetch', async (_, init) => {
+    assert.ok(init.signal);
+    return await new Promise((_, reject) => {
+      init.signal.addEventListener('abort', () => reject(init.signal.reason), {once: true});
+    });
+  });
+  await assert.rejects(
+    new Http(endpoint, 0, 30).request('GET', '/files', async () => 'token', {signal: ac.signal}),
+    {name: 'TimeoutError'},
+  );
+  const cancelled = new AbortController();
+  cancelled.abort(new Error('user-cancel'));
+  await assert.rejects(
+    new Http(endpoint, 0, 1000).request('GET', '/files', async () => 'token', {signal: cancelled.signal}),
+    {message: 'user-cancel'},
+  );
 });

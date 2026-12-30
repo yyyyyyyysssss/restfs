@@ -1,7 +1,7 @@
 import { App, Typography } from 'antd'
 import { createElement } from 'react'
 import { QueryClient, useQuery } from '@tanstack/react-query'
-import type { Capabilities, Visibility } from '@restfs/sdk'
+import type { Capabilities, Visibility } from '@ys0921/restfs-sdk'
 
 import { create } from 'zustand'
 

@@ -14,12 +14,19 @@ export async function fingerprint(file: File) {
 
 export async function fullHash(file: File): Promise<string> {
   if (typeof Worker === 'undefined') return sha(file);
-  const worker = new Worker(new URL('./hash-worker.js', import.meta.url), {type: 'module'});
+  let worker: Worker;
+  try {
+    worker = new Worker(new URL('./hash-worker.js', import.meta.url), {type: 'module'});
+  } catch {
+    return sha(file);
+  }
   try {
     return await new Promise<string>((resolve, reject) => {
       worker.onmessage = e => e.data.error ? reject(new Error(e.data.error)) : resolve(e.data.hash);
       worker.onerror = () => reject(new Error('SHA-256 worker failed'));
       worker.postMessage(file);
     });
+  } catch {
+    return sha(file);
   } finally { worker.terminate(); }
 }

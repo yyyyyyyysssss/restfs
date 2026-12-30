@@ -6,7 +6,7 @@ import {
   type UploadProgress,
   type Session as UploadSession,
   type Visibility,
-} from '@restfs/sdk'
+} from '@ys0921/restfs-sdk'
 import { create } from 'zustand'
 import { api, cache, who, type Session, invalidate, tr } from './api'
 
