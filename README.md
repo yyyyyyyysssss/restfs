@@ -66,12 +66,12 @@ const video = await client.upload(file, { space: 'media' })
 
 ## 快速启动
 
-准备好 Git、启用 BuildKit 的 Docker Engine 和 Docker Compose v2.20+。默认使用 SQLite 和本地磁盘，无需准备外部数据库或配置 `.env`。
+准备好 Git、Docker Engine 和 Docker Compose v2.20+。默认拉取 `ys0921/restfs:latest` 镜像，使用 SQLite 和本地磁盘，无需准备外部数据库或配置 `.env`（如需从源码本地构建，可追加 `--build`）。
 
 ```bash
 git clone https://github.com/yyyyyyyysssss/restfs.git
 cd restfs/deploy
-docker compose up -d --build --wait --wait-timeout 180
+docker compose up -d --wait --wait-timeout 180
 docker compose exec restfs cat /data/state/admin-token
 ```
 
