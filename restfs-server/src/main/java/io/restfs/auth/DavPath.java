@@ -48,7 +48,9 @@ record DavPath(String base, AppRegistry.Location location, String path, String p
                 || uri.getRawPath() == null || header.startsWith("//")) throw new Failure(400);
         if (uri.isAbsolute()) {
             int port = uri.getPort() < 0 ? ("https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80) : uri.getPort();
-            if (!req.getScheme().equalsIgnoreCase(uri.getScheme()) || !req.getServerName().equalsIgnoreCase(uri.getHost())
+            String serverHost = stripBrackets(req.getServerName());
+            String targetHost = stripBrackets(uri.getHost());
+            if (!req.getScheme().equalsIgnoreCase(uri.getScheme()) || !serverHost.equalsIgnoreCase(targetHost)
                     || req.getServerPort() != port) throw new Failure(403);
         }
         var to = parse(req.getContextPath(), uri.getRawPath(), user);
@@ -57,6 +59,12 @@ record DavPath(String base, AppRegistry.Location location, String path, String p
         String a = from.path.toLowerCase(Locale.ROOT), b = to.path.toLowerCase(Locale.ROOT);
         if (a.equals(b) || a.startsWith(b + "/") || b.startsWith(a + "/")) throw new Failure(403);
         return to;
+    }
+
+    private static String stripBrackets(String host) {
+        if (host == null) return "";
+        return host.startsWith("[") && host.endsWith("]") && host.length() > 2
+                ? host.substring(1, host.length() - 1) : host;
     }
 
     boolean root() { return path.isEmpty(); }

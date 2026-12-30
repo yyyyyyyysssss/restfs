@@ -32,7 +32,7 @@ RUN mkdir -p /data/objects /data/tmp /data/state /etc/restfs /opt/restfs \
 WORKDIR /opt/restfs
 ENV TZ=UTC \
     SPRING_PROFILES_ACTIVE=prod \
-    RESTFS_BIND=0.0.0.0 \
+    RESTFS_BIND= \
     RESTFS_ROOT=/data/objects \
     RESTFS_LOG_DIRECTORY=/data/state/logs \
     RESTFS_SQLITE_PATH=/data/state/restfs.db \
@@ -46,5 +46,5 @@ COPY --chmod=755 deploy/entrypoint.sh /opt/restfs/start
 USER 10001:10001
 EXPOSE 7378
 HEALTHCHECK --start-period=90s --interval=20s --timeout=5s \
-  CMD wget -Y off -qO- "http://127.0.0.1:${SERVER_PORT:-7378}/actuator/health/readiness" > /dev/null || exit 1
+  CMD wget -Y off -qO- "http://127.0.0.1:${SERVER_PORT:-7378}/actuator/health/readiness" > /dev/null || wget -Y off -qO- "http://[::1]:${SERVER_PORT:-7378}/actuator/health/readiness" > /dev/null || exit 1
 ENTRYPOINT ["/opt/restfs/start"]

@@ -11,8 +11,17 @@ import java.util.*;
 
 @Component
 final class StorageFactory {
+    private static final InetAddress AWS_IPV6_IMDS = address(
+            0xfd, 0, 0x0e, 0xc2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x54);
     private final Path base;
     private final List<String> allowedHosts;
+
+    private static InetAddress address(int... raw) {
+        byte[] bytes = new byte[raw.length];
+        for (int i = 0; i < raw.length; i++) bytes[i] = (byte) raw[i];
+        try { return InetAddress.getByAddress(bytes); }
+        catch (UnknownHostException impossible) { throw new IllegalStateException(impossible); }
+    }
 
     @Value("${restfs.upload.staging-directory:}")
     private String stagingDirectory = "";
@@ -30,7 +39,8 @@ final class StorageFactory {
 
     StorageFactory(@Value("${file.root}") String root, @Value("${restfs.storage.allowed-hosts:}") String hosts) {
         base = Path.of(root).toAbsolutePath().normalize();
-        allowedHosts = Arrays.stream(hosts.split(",")).map(String::trim).filter(s -> !s.isEmpty()).toList();
+        allowedHosts = Arrays.stream(hosts.split(",")).map(StorageFactory::normalizeHost)
+                .filter(s -> !s.isEmpty()).toList();
     }
 
     enum DownloadMode { PROXY, REDIRECT }
@@ -59,7 +69,7 @@ final class StorageFactory {
                 case WEBDAV -> Objects.equals(endpoint, other.endpoint) && Objects.equals(username, other.username);
                 case SMB, SFTP -> {
                     int defaultPort = type == StorageType.SMB ? 445 : 22;
-                    yield Objects.equals(host, other.host)
+                    yield Objects.equals(normalizeHost(host), normalizeHost(other.host))
                             && Objects.requireNonNullElse(port, defaultPort).equals(Objects.requireNonNullElse(other.port, defaultPort))
                             && Objects.equals(root, other.root)
                             // A NAS can map the same share name to a per-user home directory.
@@ -108,9 +118,9 @@ final class StorageFactory {
             boolean changed = switch (type) {
                 case S3 -> !Objects.equals(endpoint, previous.endpoint);
                 case WEBDAV -> !Objects.equals(endpoint, previous.endpoint) || !Objects.equals(username, previous.username);
-                case SMB -> !Objects.equals(host, previous.host) || !Objects.equals(port, previous.port)
+                case SMB -> !Objects.equals(normalizeHost(host), normalizeHost(previous.host)) || !Objects.equals(port, previous.port)
                         || !Objects.equals(domain, previous.domain) || !Objects.equals(username, previous.username);
-                case SFTP -> !Objects.equals(host, previous.host) || !Objects.equals(port, previous.port)
+                case SFTP -> !Objects.equals(normalizeHost(host), normalizeHost(previous.host)) || !Objects.equals(port, previous.port)
                         || !Objects.equals(fingerprint, previous.fingerprint) || !Objects.equals(username, previous.username);
                 case LOCAL -> false;
             };
@@ -125,19 +135,38 @@ final class StorageFactory {
 
     static boolean blank(String s) { return s == null || s.isBlank(); }
 
-    private void checkHost(String host) {
-        if (blank(host) || !host.matches("[a-zA-Z0-9.:_-]+")) throw ApiException.invalid("Invalid host");
-        boolean listed = allowedHosts.stream().anyMatch(host::equalsIgnoreCase);
+    static String normalizeHost(String host) {
+        if (host == null) return "";
+        String trimmed = host.trim();
+        if (trimmed.startsWith("[") && trimmed.endsWith("]") && trimmed.length() > 2) {
+            String inner = trimmed.substring(1, trimmed.length() - 1);
+            if (inner.indexOf(':') >= 0) return inner;
+        }
+        return trimmed;
+    }
+
+    private static boolean restrictedAddress(InetAddress ip, boolean listed) {
+        if (ip.isAnyLocalAddress() || ip.isMulticastAddress() || ip.isLinkLocalAddress()
+                || (!listed && ip.isLoopbackAddress())) return true;
+        byte[] bytes = ip.getAddress();
+        if (bytes.length == 4 && bytes[0] == 0) return true;
+        return ip.getHostAddress().equals("100.100.100.200") || ip.equals(AWS_IPV6_IMDS);
+    }
+
+    private String checkHost(String host) {
+        String normalized = normalizeHost(host);
+        if (blank(normalized) || !normalized.matches("[a-zA-Z0-9.:_-]+")) throw ApiException.invalid("Invalid host");
+        boolean listed = allowedHosts.stream().anyMatch(normalized::equalsIgnoreCase);
         if (!allowedHosts.isEmpty() && !listed) throw ApiException.invalid("Host is outside the storage allowlist");
         try {
-            for (var ip : InetAddress.getAllByName(host)) {
-                if (ip.isAnyLocalAddress() || ip.isMulticastAddress() || ip.isLinkLocalAddress()
-                        || (!listed && ip.isLoopbackAddress()) || ip.getHostAddress().equals("100.100.100.200"))
+            for (var ip : InetAddress.getAllByName(normalized)) {
+                if (restrictedAddress(ip, listed))
                     throw ApiException.invalid("Storage host is restricted");
             }
         } catch (UnknownHostException e) {
             throw ApiException.invalid("Cannot resolve storage host");
         }
+        return normalized;
     }
 
     private URI endpoint(String value) {
@@ -203,13 +232,13 @@ final class StorageFactory {
                         throw failure;
                     }
                 }
-                case SMB -> new SmbStorageProvider(s.host, smbPort(s), s.share, s.domain, s.username, s.password,
+                case SMB -> new SmbStorageProvider(normalizeHost(s.host), smbPort(s), s.share, s.domain, s.username, s.password,
                         s.root, s.folders, Boolean.TRUE.equals(s.signingRequired), s.buckets);
                 case SFTP -> {
-                    checkHost(s.host);
+                    String host = checkHost(s.host);
                     if (blank(s.username) || blank(s.password) || blank(s.root) || blank(s.fingerprint))
                         throw ApiException.invalid("SFTP credentials, fingerprint and root required");
-                    yield new SftpStorageProvider(s.host, s.port == null ? 22 : s.port, s.username, s.password,
+                    yield new SftpStorageProvider(host, s.port == null ? 22 : s.port, s.username, s.password,
                             s.fingerprint, s.root, 16, 8, 0, staging(type, id), s.folders);
                 }
                 case WEBDAV -> {

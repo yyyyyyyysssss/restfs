@@ -25,7 +25,7 @@ final class SmbShares {
     static List<String> discover(StorageFactory.Settings s, int port) {
         if (!slots.tryAcquire()) throw ApiException.conflict("Too many active SMB discovery requests");
         try (var client = new SMBClient(SmbStorageProvider.config(Boolean.TRUE.equals(s.signingRequired())));
-             var connection = client.connect(s.host(), port);
+             var connection = client.connect(StorageFactory.normalizeHost(s.host()), port);
              var session = connection.authenticate(new AuthenticationContext(s.username(), s.password().toCharArray(),
                      Objects.toString(s.domain(), "")))) {
             if (session.isGuest()) throw new IOException("Unexpected SMB guest session");

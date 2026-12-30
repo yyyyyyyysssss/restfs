@@ -77,7 +77,8 @@ public class S3Config {
         if (!host.matches("[0-9.]+") && !host.startsWith("[")) return false;
         try {
             var ip = InetAddress.getByName(host);
-            return ip.isLoopbackAddress() || ip.isSiteLocalAddress() || ip.isLinkLocalAddress();
+            boolean ipv6Ula = ip instanceof java.net.Inet6Address && (ip.getAddress()[0] & 0xfe) == 0xfc;
+            return ip.isLoopbackAddress() || ip.isSiteLocalAddress() || ip.isLinkLocalAddress() || ipv6Ula;
         } catch (UnknownHostException invalid) {
             return false;
         }
