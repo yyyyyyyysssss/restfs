@@ -1,0 +1,19 @@
+[Unit]
+Description=RestFS File Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 修改为你解压 RestFS 的实际目录与运行用户
+User=restfs
+Group=restfs
+WorkingDirectory=/opt/restfs
+ExecStart=/opt/restfs/bin/restfs
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=120
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

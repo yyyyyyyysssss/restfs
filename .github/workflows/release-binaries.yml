@@ -1,0 +1,200 @@
+name: Publish Standalone Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "版本号（例如 0.1.0）"
+        required: true
+        default: "0.1.0"
+      publish_release:
+        description: "是否发布到 GitHub Releases（仅测试构建请保持关闭）"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-jar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            VER="${{ inputs.version }}"
+            echo "version=${VER#v}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Build console frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: maven
+
+      - name: Build restfs.jar with embedded console
+        run: |
+          mvn -B -f restfs-server/pom.xml -Pconsole -DskipTests package
+          cp restfs-server/target/*.jar restfs.jar
+
+      - name: Upload restfs.jar artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-restfs-jar
+          path: restfs.jar
+          retention-days: 1
+
+  package:
+    needs: build-jar
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows
+            arch: x64
+          - os: ubuntu-latest
+            platform: linux
+            arch: x64
+          - os: ubuntu-24.04-arm
+            platform: linux
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Download restfs.jar
+        uses: actions/download-artifact@v4
+        with:
+          name: build-restfs-jar
+          path: .
+
+      - name: Package Windows standalone bundle
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          ./tools/package/build-standalone.ps1 -JarPath ./restfs.jar -Version "${{ needs.build-jar.outputs.version }}" -OutputDir ./dist
+
+      - name: Smoke test Windows standalone bundle
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $exe = "target/standalone-work/restfs-${{ needs.build-jar.outputs.version }}-windows-x64/restfs.exe"
+          $secret = (& $exe --gen-secret).Trim()
+          if ($secret -notmatch '^[a-zA-Z0-9_-]{43}$') { throw "Invalid secret output: $secret" }
+          $testData = Join-Path $env:RUNNER_TEMP "restfs-smoke"
+          $proc = Start-Process -FilePath $exe -ArgumentList "--data-dir=$testData", "--server.port=17378" -PassThru -NoNewWindow
+          try {
+            $ready = $false
+            for ($i = 0; $i -lt 45; $i++) {
+              Start-Sleep -Seconds 2
+              try {
+                $resp = Invoke-WebRequest -Uri "http://127.0.0.1:17378/actuator/health/readiness" -UseBasicParsing -TimeoutSec 3
+                if ($resp.StatusCode -eq 200) { $ready = $true; break }
+              } catch {}
+            }
+            if (-not $ready) { throw "RestFS did not become ready in time" }
+            $console = Invoke-WebRequest -Uri "http://127.0.0.1:17378/console/" -UseBasicParsing -TimeoutSec 5
+            if ($console.Content -notmatch '<html') { throw "Console HTML not returned" }
+          } finally {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Package Linux standalone bundle
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          chmod +x tools/package/build-standalone.sh
+          ./tools/package/build-standalone.sh ./restfs.jar "${{ needs.build-jar.outputs.version }}" "${{ matrix.arch }}" ./dist
+
+      - name: Smoke test Linux standalone bundle
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          BIN="target/standalone-work/restfs-${{ needs.build-jar.outputs.version }}-linux-${{ matrix.arch }}/bin/restfs"
+          SECRET="$("$BIN" --gen-secret)"
+          [[ "$SECRET" =~ ^[a-zA-Z0-9_-]{43}$ ]]
+          TEST_DATA="$RUNNER_TEMP/restfs-smoke"
+          "$BIN" "--data-dir=$TEST_DATA" "--server.port=17378" &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 45); do
+            if curl -fsS http://127.0.0.1:17378/actuator/health/readiness >/dev/null 2>&1; then
+              curl -fsS http://127.0.0.1:17378/console/ | grep -qi '<html'
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "RestFS did not become ready in time" >&2
+          exit 1
+
+      - name: Upload packaged archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: restfs-${{ matrix.platform }}-${{ matrix.arch }}
+          path: dist/*
+          retention-days: 7
+
+  release:
+    needs: [build-jar, package]
+    if: github.event_name == 'push' || inputs.publish_release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all packaged archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: restfs-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: release-assets
+        run: |
+          sha256sum restfs-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.build-jar.outputs.version }}
+          name: RestFS v${{ needs.build-jar.outputs.version }}
+          generate_release_notes: true
+          files: |
+            release-assets/restfs-*
+            release-assets/SHA256SUMS.txt
