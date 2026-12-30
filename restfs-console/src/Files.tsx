@@ -334,10 +334,6 @@ export function Files({ apps, config, upload }: { apps: Application[]; config: C
       >
         <Art />
         <div className="hero-copy">
-          <div className="kicker">
-            <span />
-            RESTFS &nbsp; / &nbsp; {app ? appName(apps, app) : 'WORKSPACE'}
-          </div>
           <h1>{tr('文件空间', 'File space')}</h1>
           <p>{upload ? tr('拖入文件即可上传，或从设备中选择。','Drop files here or select from your device.') :
             app ? tr('当前应用或存储空间不可上传','Uploads unavailable') : tr('在右上角选择应用后即可上传。','Select a workspace to upload.')}</p>

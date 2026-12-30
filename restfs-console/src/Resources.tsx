@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { App, Button, Input, InputNumber, Segmented, Switch, Progress } from 'antd'
-import { Gauge, ArrowDownToLine, ArrowUpFromLine, FolderLock, Server } from 'lucide-react'
+import { Gauge, ArrowDownToLine, ArrowUpFromLine, FolderLock, Server, HardDrive, Database, Globe } from 'lucide-react'
 import { api, bytes, errorDetail, tr } from './api'
 import { Group, SidePanel } from './SidePanel'
 import './resources.css'
@@ -44,9 +44,12 @@ export function ResourceButton({kind, id = '', label}: Props) {
   const toggle = (name: Restriction, text: string) =>
     <label className="limit-toggle">{text}<Switch aria-label={text} size="small" checked={!p?.[name]}
       onChange={checked => change({[name]: !checked})}/></label>
-  const tabs = [{label:tr('流量与并发','Traffic'),value:'traffic'}]
-  if (node) tabs.push({label:tr('磁盘保护','Disk'),value:'disk'})
-  if (app) tabs.push({label:tr('托管配额','Quota'),value:'quota'},{label:'WebDAV',value:'dav'})
+  const tabs = [{label:tr('流量与并发','Traffic'),value:'traffic',icon:<Gauge size={15}/>}]
+  if (node) tabs.push({label:tr('磁盘保护','Disk'),value:'disk',icon:<HardDrive size={15}/>})
+  if (app) tabs.push(
+    {label:tr('托管配额','Quota'),value:'quota',icon:<Database size={15}/>},
+    {label:'WebDAV',value:'dav',icon:<Globe size={15}/>},
+  )
   return <span className="resource-entry" onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
     <Button type={node ? 'default' : 'text'} size={node ? 'middle' : 'small'} icon={<Gauge size={15}/>}
       aria-label={title} loading={busy && !view} onClick={() => request(false)}>
@@ -59,7 +62,10 @@ export function ResourceButton({kind, id = '', label}: Props) {
       {p && <div className="resource-settings">
         <div className="limit-scope"><Server size={16}/><strong>{label || tr('所有节点','All nodes')}</strong>
           <small>{tab === 'quota' ? tr('跨节点共享','Cluster-wide') : tab === 'dav' ? tr('全部空间','All spaces') : tr('每节点独立','Per node')}</small></div>
-        {tabs.length > 1 && <Segmented block options={tabs} value={tab} onChange={setTab}/>}
+        {tabs.length > 1 && <div className="limit-tabs" role="tablist">
+          {tabs.map(t => <button key={t.value} type="button" role="tab" aria-selected={tab === t.value}
+            onClick={() => setTab(t.value)}>{t.icon}<span>{t.label}</span></button>)}
+        </div>}
         <div key={tab} className="limit-body">
           {tab === 'traffic' && <>
             <Group title={tr('传输带宽','Shared bandwidth')}>

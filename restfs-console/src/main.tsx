@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, useRef, useLayoutEffect } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState, useRef, useLayoutEffect } from 'react'
 import { signalUpload, useNavigation } from './Motion'
 import { createRoot } from 'react-dom/client'
 import { HashRouter, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
@@ -261,7 +261,7 @@ function Workspace() {
     for (const a of apps) void restore(a.appId)
   }, [apps])
   useEffect(() => { choose('') }, [app, primary?.storageId, primary?.bucket])
-  useLayoutEffect(() => {
+  useEffect(() => {
     const route = window.location.hash
     const blocked = () => route !== window.location.hash || !!document.querySelector('dialog[open], .ant-modal-wrap:not([style*="display: none"]), .ant-drawer-open')
     function over(e: DragEvent) {
@@ -468,21 +468,26 @@ function Root() {
       clearTimeout(timer)
     }
   }, [data])
+  const themeConfig = useMemo(
+    () => ({
+      algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm,
+      token: {
+        colorPrimary: '#6456ec',
+        borderRadius: 12,
+        colorBorder: dark ? '#383749' : '#e6e6ee',
+        controlHeight: 36,
+        fontFamily: 'Inter, "Segoe UI", "Microsoft YaHei", sans-serif',
+        colorBgContainer: dark ? '#232432' : '#fff',
+      },
+    }),
+    [dark],
+  )
   return (
     <ConfigProvider
+      wave={{ disabled: true }}
       button={{ autoInsertSpace: false }}
       locale={en ? enUS : zhCN}
-      theme={{
-        algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm,
-        token: {
-          colorPrimary: '#6456ec',
-          borderRadius: 12,
-          colorBorder: dark ? '#383749' : '#e6e6ee',
-          controlHeight: 36,
-          fontFamily: 'Inter, "Segoe UI", "Microsoft YaHei", sans-serif',
-          colorBgContainer: dark ? '#232432' : '#fff',
-        },
-      }}
+      theme={themeConfig}
     >
       <App>
         {isLoading ? (

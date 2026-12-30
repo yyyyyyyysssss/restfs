@@ -2,6 +2,7 @@ name: restfs
 
 services:
   restfs:
+    image: ${RESTFS_IMAGE:-restfs:latest}
     build:
       context: ..
       dockerfile: deploy/Dockerfile

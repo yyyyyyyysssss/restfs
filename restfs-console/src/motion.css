@@ -32,10 +32,12 @@ nav a.active svg, .badge, .picked-file .ant-checkbox-inner { animation: accent-p
   from { opacity: .4; translate: var(--direction,12px) 0; }
 }
 .file, .lift { animation-duration: .26s; }
-.file:active, .lift:active, .object-card:active, nav a:active,
-.ant-btn:not(:disabled):active, .tabs button:active {
-  scale: .98;
-  transition: scale .1s ease-out;
+@media (hover: hover) {
+  .file:active, .lift:active, .object-card:active, nav a:active,
+  .ant-btn:not(:disabled):active, .tabs button:active {
+    scale: .98;
+    transition: scale .1s ease-out;
+  }
 }
 .object-card { transition: box-shadow .2s, border-color .2s, translate .2s; }
 @media (hover: hover) {
@@ -43,7 +45,7 @@ nav a.active svg, .badge, .picked-file .ant-checkbox-inner { animation: accent-p
   .object-card:hover .entry-more { color: var(--violet); }
 }
 .selection, .queue { animation-duration: .23s; }
-.ant-modal-mask, .rest-panel .ant-drawer-mask { backdrop-filter: blur(3px); }
+.rest-panel .ant-drawer-content-wrapper { will-change: transform; contain: layout style; }
 body .ant-message { top: 84px !important; padding-right: 4vw; }
 body .ant-message .ant-message-notice { text-align: right; }
 body .ant-message-notice-content { text-align: left; }

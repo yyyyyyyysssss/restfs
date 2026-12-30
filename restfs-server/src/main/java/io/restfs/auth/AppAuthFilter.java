@@ -102,7 +102,7 @@ public class AppAuthFilter extends OncePerRequestFilter {
         if (get && (path.equals("/actuator/health") || path.equals("/actuator/health/liveness")
                 || path.equals("/actuator/health/readiness"))) return GUEST;
         if (path.contains("%") || path.contains(";") || path.contains("//") || path.contains("/.")) throw denied();
-        if (get && (path.equals("/console") || path.startsWith("/console/"))) return GUEST;
+        if (get && (path.equals("/console") || path.startsWith("/console/") || path.equals("/favicon.ico"))) return GUEST;
         if (method.equals("POST") && path.equals(ConsoleSessions.LOGIN)) return GUEST;
         if (path.startsWith("/api/v1/admin/") && req.getHeader("Authorization") == null) {
             RequestLog.auth("session");

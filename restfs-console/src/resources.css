@@ -4,6 +4,41 @@
 .limit-scope svg, .limit-pair svg { color: var(--violet); flex-shrink: 0; }
 .limit-scope strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .limit-scope small { margin-left: auto; color: var(--violet); background: color-mix(in srgb,var(--violet) 9%,transparent); padding: 4px 10px; border-radius: 12px; white-space: nowrap; }
+.limit-tabs {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 4px;
+  padding: 4px;
+  border-radius: 14px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+.limit-tabs button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--muted);
+  white-space: nowrap;
+  transition: background .18s, color .18s;
+}
+.limit-tabs button svg { flex: none; }
+.limit-tabs button:hover { color: var(--ink); background: var(--bg); }
+.limit-tabs button[aria-selected='true'] {
+  background: var(--tint);
+  color: var(--violet);
+  font-weight: 600;
+}
+@media (max-width: 420px) {
+  .limit-tabs button { font-size: 12px; gap: 4px; padding: 6px 4px; }
+}
 .limit-body p, .limit-usage small { color: var(--muted); font-size: 13px; line-height: 1.7; margin: 14px 0 0; overflow-wrap: anywhere; }
 .limit-body p svg { vertical-align: -2px; }
 .limit-field { display: block; color: var(--muted); font-size: 13px; }

@@ -1,6 +1,10 @@
 * {
   box-sizing: border-box;
 }
+html {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
 :root {
   --bg: #f7f8fc;
   --ink: #1c2039;
@@ -130,8 +134,17 @@ nav a,
 .ant-btn-primary:not(:disabled) {
   box-shadow: 0 6px 16px #5c50db29;
 }
-.ant-btn:not(:disabled):active {
-  transform: scale(0.96);
+a,
+button,
+[role='button'],
+.ant-btn,
+.ant-select,
+.ant-segmented-item,
+.file,
+.res-card,
+.folder-link,
+.object-card {
+  touch-action: manipulation;
 }
 .ant-btn-icon,
 .ant-segmented-item-icon {
@@ -373,30 +386,32 @@ main {
 }
 .hero {
   border-radius: 26px;
-  min-height: 225px;
+  min-height: 280px;
   display: flex;
   align-items: center;
   cursor: pointer;
 }
 .hero-copy {
-  padding: 32px 4%;
-  max-width: 58%;
+  padding: 40px 4.5%;
+  max-width: 56%;
 }
 .hero h1 {
-  margin-top: 10px;
+  margin-top: 0;
+  font-size: clamp(32px, 3vw, 44px);
 }
 .hero p {
-  margin: 6px 0 19px;
-  font-size: 14px;
+  margin: 10px 0 24px;
+  font-size: 15px;
 }
 .hero .art {
-  width: clamp(480px, 48vw, 670px);
+  width: clamp(440px, 44vw, 560px);
   left: 74%;
-  top: 51%;
+  top: 52%;
 }
 .hero .ant-btn {
-  padding: 0 21px;
-  font-size: 14px;
+  height: 42px;
+  padding: 0 24px;
+  font-size: 15px;
   border-radius: 13px;
 }
 .toolbar {
@@ -943,7 +958,7 @@ dd {
 @media (max-width: 840px) {
   nav {
     position: fixed;
-    top: calc(100dvh - 72px);
+    bottom: max(10px, env(safe-area-inset-bottom));
     left: 3%;
     right: 3%;
     background: var(--panel);
@@ -1027,28 +1042,31 @@ dd {
     width: 92%;
   }
   .hero {
-    min-height: 190px;
+    min-height: 215px;
     border-radius: 20px;
   }
   .hero-copy {
-    padding: 21px;
-    max-width: 70%;
+    padding: 24px 20px;
+    max-width: 66%;
   }
   .hero .art {
-    width: 330px;
-    left: 80%;
-    top: 45%;
+    width: 280px;
+    left: 76%;
+    top: 52%;
   }
-  .hero .kicker {
-    font-size: 9px;
-    letter-spacing: 1px;
+  .hero h1 {
+    margin-top: 0;
+    font-size: 26px;
   }
   .hero p {
-    font-size: 12px;
-    max-width: 140px;
+    font-size: 13px;
+    max-width: 175px;
+    margin: 8px 0 16px;
   }
   .hero .ant-btn {
-    height: 35px;
+    height: 38px;
+    padding: 0 18px;
+    font-size: 13.5px;
   }
   .crumb {
     min-height: 54px;
@@ -1730,7 +1748,6 @@ body:has(dialog.media-viewer[open]) { overflow: hidden; }
   border-radius: 14px;
   color: var(--violet);
   background: color-mix(in srgb, var(--panel) 84%, transparent);
-  backdrop-filter: blur(12px);
   border: 1px solid color-mix(in srgb, #fff 75%, var(--line));
   box-shadow: 0 6px 16px -6px color-mix(in srgb, var(--violet) 22%, transparent);
   transition: transform 0.3s cubic-bezier(0.22, 1.5, 0.36, 1);
@@ -1814,7 +1831,6 @@ body:has(dialog.media-viewer[open]) { overflow: hidden; }
   padding: 13px 16px;
   border-radius: 15px;
   background: color-mix(in srgb, var(--bg) 72%, var(--tint));
-  backdrop-filter: blur(10px);
 }
 .res-metrics > div {
   min-width: 0;
@@ -1975,5 +1991,81 @@ body:has(dialog.media-viewer[open]) { overflow: hidden; }
   }
   .res-foot {
     padding: 10px 14px;
+  }
+}
+
+.sessions-mobile {
+  display: none;
+}
+@media (max-width: 720px) {
+  .sessions-table {
+    display: none;
+  }
+  .sessions-mobile {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .session-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 12px 14px;
+    border-radius: 14px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  .session-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+  }
+  .session-card-head b {
+    font-size: 14px;
+    color: var(--ink);
+  }
+  .session-card-head .ant-tag {
+    margin: 0;
+    flex: none;
+  }
+  .session-card .ant-progress {
+    margin: 0;
+    line-height: 1;
+  }
+  .session-card-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 10px;
+    font-size: 12px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .session-card-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 6px;
+    border-top: 1px solid var(--line);
+    min-width: 0;
+  }
+  .session-card-foot code {
+    font-size: 11px;
+    opacity: 0.8;
+  }
+  .session-card-actions {
+    display: flex;
+    align-items: center;
+    flex: none;
+    gap: 2px;
+  }
+  .session-card-actions .ant-btn {
+    padding-inline: 6px;
   }
 }

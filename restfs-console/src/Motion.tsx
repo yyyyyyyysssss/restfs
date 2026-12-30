@@ -19,18 +19,24 @@ export function useNavigation(path: string, ready: boolean) {
     if (page && previous.current >= 0 && previous.current !== index)
       page.style.setProperty('--slide', index > previous.current ? '10px' : '-10px')
     previous.current = index
+    let frame = 0
     const align = () => {
-      nav.style.setProperty('--x', active.offsetLeft + 'px')
-      nav.style.setProperty('--y', active.offsetTop + 'px')
-      nav.style.setProperty('--w', active.offsetWidth + 'px')
-      nav.style.setProperty('--h', active.offsetHeight + 'px')
-      nav.dataset.ready = ''
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        nav.style.setProperty('--x', active.offsetLeft + 'px')
+        nav.style.setProperty('--y', active.offsetTop + 'px')
+        nav.style.setProperty('--w', active.offsetWidth + 'px')
+        nav.style.setProperty('--h', active.offsetHeight + 'px')
+        nav.dataset.ready = ''
+      })
     }
     align()
     const observer = new ResizeObserver(align)
     observer.observe(nav)
-    for (const link of Array.from(nav.children)) observer.observe(link)
-    return () => observer.disconnect()
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+    }
   }, [path, ready])
   return ref
 }

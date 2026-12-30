@@ -7,4 +7,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 class ConsolePage {
     @GetMapping({"/console", "/console/"})
     String index() { return "redirect:/console/index.html"; }
+
+    @GetMapping("/favicon.ico")
+    String favicon() { return "redirect:/console/mark.svg"; }
 }

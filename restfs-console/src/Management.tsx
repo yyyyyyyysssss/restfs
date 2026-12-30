@@ -9,6 +9,7 @@ import {
   Button,
   Checkbox,
   Dropdown,
+  Empty,
   Radio,
   Segmented,
   Form,
@@ -17,6 +18,7 @@ import {
   Modal,
   Progress,
   Select,
+  Spin,
   Switch,
   Table,
   Tag,
@@ -310,13 +312,6 @@ export function Applications({ apps, config }: Props) {
             navigate('/')
           }
           const usage = usageByApp.get(a.appId)
-          const primaryLoc = a.locations.find((l) => l.space === 'default')
-          const extraRoutes = a.locations.filter((l) => l.space !== 'default')
-          const davLabel = a.webdavMode === 'READ_WRITE'
-            ? tr('WebDAV 读写', 'WebDAV R/W')
-            : a.webdavMode === 'READ_ONLY'
-              ? tr('WebDAV 只读', 'WebDAV R/O')
-              : null
           return (
             <section
               className={'surface lift res-card' + (active ? '' : ' is-disabled')}
@@ -368,29 +363,13 @@ export function Applications({ apps, config }: Props) {
               </div>
 
               <div className="res-info">
-                <div className="res-line">
-                  <span className="ellipsis" title={primaryLoc ? space(primaryLoc.storageId, primaryLoc.bucket) : ''}>
-                    {primaryLoc ? space(primaryLoc.storageId, primaryLoc.bucket) : '—'}
-                  </span>
-                  {!!extraRoutes.length && (
-                    <Tooltip title={extraRoutes.map((r) => `${r.space} → ${space(r.storageId, r.bucket)}`).join('\n')}>
-                      <span className="res-pill">+{extraRoutes.length} {tr('分流', 'routes')}</span>
-                    </Tooltip>
-                  )}
-                  <span className="res-sep">·</span>
-                  <span>{a.defaultVisibility === 'PUBLIC' ? tr('默认公开', 'Public') : tr('默认私有', 'Private')}</span>
-                  {davLabel && <>
-                    <span className="res-sep">·</span>
-                    <span className="violet">{davLabel}</span>
-                  </>}
-                </div>
                 <div className="res-tags">
-                  {a.permissions.slice(0, 5).map((p) => (
+                  {a.permissions.slice(0, 3).map((p) => (
                     <span key={p}>{p}</span>
                   ))}
-                  {a.permissions.length > 5 && (
+                  {a.permissions.length > 3 && (
                     <Tooltip title={a.permissions.join(' · ')}>
-                      <span className="more">+{a.permissions.length - 5}</span>
+                      <span className="more">+{a.permissions.length - 3}</span>
                     </Tooltip>
                   )}
                 </div>
@@ -654,6 +633,13 @@ function SessionDetails({ row, apps }: { row: Item; apps: Application[] }) {
   </>
 }
 
+function sessionTagColor(status: string) {
+  if (status === 'COMPLETED') return 'success'
+  if (status === 'FAILED') return 'error'
+  if (['UPLOADING', 'MERGING', 'RECOVERING'].includes(status)) return 'processing'
+  return 'default'
+}
+
 export function Sessions({ apps }: { apps: Application[] }) {
   const [detail, setDetail] = useState<Item>()
   const [stack, setStack] = useState<number[]>([]),
@@ -664,6 +650,14 @@ export function Sessions({ apps }: { apps: Application[] }) {
     15000,
   )
   const { modal } = App.useApp()
+  const cancelSession = (r: Item) =>
+    modal.confirm({
+      title: tr('取消上传？', 'Cancel upload?'),
+      onOk: async () => {
+        await api('uploads/' + r.id, undefined, 'DELETE')
+        refetch()
+      },
+    })
   return (
     <>
       <PageHead title={tr('传输中心', 'Transfers')} />
@@ -698,78 +692,120 @@ export function Sessions({ apps }: { apps: Application[] }) {
           <Button icon={<RefreshCw size={14} />} onClick={() => refetch()} />
         </div>
         {error && <Alert type="error" title={errorDetail(error)} />}
-        <Table
-          size="small"
-          scroll={{ x: 850 }}
-          loading={isFetching}
-          dataSource={data?.items}
-          rowKey="id"
-          pagination={false}
-          columns={[
-            {
-              title: tr('文件', 'File'),
-              dataIndex: 'filename',
-              ellipsis: true,
-              render: (name, row) => (
-                <>
-                  <b>{name}</b>
-                  <br />
-                  <small>{row.id}</small>
-                </>
-              ),
-            },
-            { title: tr('应用', 'App'), dataIndex: 'app_id', render: (id) => appName(apps, id) },
-            {
-              title: tr('分片', 'Parts'),
-              width: 155,
-              render: (_, r) => (
-                <>
-                  {r.uploaded_parts} / {r.total_parts}
-                  <Progress size="small" showInfo={false} percent={(100 * r.uploaded_bytes) / r.size} />
-                </>
-              ),
-            },
-            { title: tr('状态', 'Status'), dataIndex: 'status', render: (s) => <Tag>{sessionStatus(s)}</Tag> },
-            {
-              title: tr('到期时间', 'Expires'),
-              dataIndex: 'expires_at',
-              render: (d) => dayjs(d).format('MM-DD HH:mm'),
-            },
-            {
-              title: '',
-              width: 150,
-              render: (_, r) => (
-                <>
-                  <Button
-                    size="small"
-                    type="link"
-                    onClick={() => setDetail(r)}
-                  >
-                    {tr('详情', 'Details')}
-                  </Button>
-                  {['UPLOADING', 'PENDING', 'FAILED'].includes(r.status) && (
+        <div className="sessions-table">
+          <Table
+            size="small"
+            scroll={{ x: 850 }}
+            loading={isFetching}
+            dataSource={data?.items}
+            rowKey="id"
+            pagination={false}
+            columns={[
+              {
+                title: tr('文件', 'File'),
+                dataIndex: 'filename',
+                ellipsis: true,
+                render: (name, row) => (
+                  <>
+                    <b>{name}</b>
+                    <br />
+                    <small>{row.id}</small>
+                  </>
+                ),
+              },
+              { title: tr('应用', 'App'), dataIndex: 'app_id', render: (id) => appName(apps, id) },
+              {
+                title: tr('分片', 'Parts'),
+                width: 155,
+                render: (_, r) => (
+                  <>
+                    {r.uploaded_parts} / {r.total_parts}
+                    <Progress size="small" showInfo={false} percent={(100 * r.uploaded_bytes) / r.size} />
+                  </>
+                ),
+              },
+              {
+                title: tr('状态', 'Status'),
+                dataIndex: 'status',
+                render: (s) => <Tag color={sessionTagColor(s)}>{sessionStatus(s)}</Tag>,
+              },
+              {
+                title: tr('到期时间', 'Expires'),
+                dataIndex: 'expires_at',
+                render: (d) => dayjs(d).format('MM-DD HH:mm'),
+              },
+              {
+                title: '',
+                width: 150,
+                render: (_, r) => (
+                  <>
                     <Button
-                      type="link"
                       size="small"
-                      danger
-                      onClick={() =>
-                        modal.confirm({
-                          title: tr('取消上传？', 'Cancel upload?'),
-                          onOk: async () => {
-                            await api('uploads/' + r.id, undefined, 'DELETE')
-                            refetch()
-                          },
-                        })
-                      }
+                      type="link"
+                      onClick={() => setDetail(r)}
                     >
-                      {tr('取消', 'Cancel')}
+                      {tr('详情', 'Details')}
                     </Button>
-                  )}
-                </>
-              ),
-            },
-          ]}
-        />
+                    {['UPLOADING', 'PENDING', 'FAILED'].includes(r.status) && (
+                      <Button
+                        type="link"
+                        size="small"
+                        danger
+                        onClick={() => cancelSession(r)}
+                      >
+                        {tr('取消', 'Cancel')}
+                      </Button>
+                    )}
+                  </>
+                ),
+              },
+            ]}
+          />
+        </div>
+        <div className="sessions-mobile">
+          {isFetching && !data?.items?.length ? (
+            <div className="blank"><Spin /></div>
+          ) : !data?.items?.length ? (
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} />
+          ) : (
+            data.items.map((r) => {
+              const percent = r.size ? Math.min(100, Math.round((100 * r.uploaded_bytes) / r.size)) : 0
+              const canCancel = ['UPLOADING', 'PENDING', 'FAILED'].includes(r.status)
+              return (
+                <article key={r.id} className="session-card" onClick={() => setDetail(r)}>
+                  <div className="session-card-head">
+                    <b className="ellipsis" title={r.filename}>{r.filename}</b>
+                    <Tag color={sessionTagColor(r.status)}>{sessionStatus(r.status)}</Tag>
+                  </div>
+                  <Progress
+                    size="small"
+                    showInfo={false}
+                    percent={percent}
+                    status={r.status === 'FAILED' ? 'exception' : r.status === 'COMPLETED' ? 'success' : 'normal'}
+                  />
+                  <div className="session-card-meta">
+                    <span className="ellipsis">{appName(apps, r.app_id)}</span>
+                    <span>{r.uploaded_parts}/{r.total_parts} · {bytes(r.uploaded_bytes)}/{bytes(r.size)}</span>
+                    <span>{dayjs(r.expires_at).format('MM-DD HH:mm')}</span>
+                  </div>
+                  <div className="session-card-foot">
+                    <code className="ellipsis">{r.id}</code>
+                    <div className="session-card-actions" onClick={(e) => e.stopPropagation()}>
+                      <Button size="small" type="link" onClick={() => setDetail(r)}>
+                        {tr('详情', 'Details')}
+                      </Button>
+                      {canCancel && (
+                        <Button size="small" type="link" danger onClick={() => cancelSession(r)}>
+                          {tr('取消', 'Cancel')}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              )
+            })
+          )}
+        </div>
         <div className="pager line">
           <Button disabled={!stack.length} onClick={() => setStack(stack.slice(0, -1))}>
             ‹
